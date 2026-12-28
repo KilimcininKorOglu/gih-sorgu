@@ -1676,6 +1676,26 @@ func TestRunStopsBatchAfterFiveGeminiFailures(t *testing.T) {
 	assertJSONErrors(t, stdout, append(codes, "BATCH_STOPPED")...)
 }
 
+// The count agrees with the domains that --resume skips.
+func TestInterruptedBatchCountsOnlyReadableResults(t *testing.T) {
+	isolate(t)
+	runner := &batchRunner{cfg: testConfig(), progress: &BatchProgress{}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, stderr := captureOutput(t, func() {
+		runner.recordFailure("a.example.com", errors.New("sorgu başarısız: HTTP 503"), time.Second)
+		runner.recordFailure("b.example.com", errors.New("sorgu başarısız: HTTP 503"), time.Second)
+		runner.recordResult(&QueryResult{Domain: "c.example.com"}, time.Second)
+		runner.recordResult(&QueryResult{Domain: "d.example.com", Parsed: true}, time.Second)
+		if runner.runAll(ctx, []string{"a.example.com", "b.example.com", "c.example.com", "d.example.com", "e.example.com"}) {
+			t.Error("runAll = true for a cancelled context, want false")
+		}
+	})
+	if want := "1/5 site tamamlandı, 2 hatalı, 1 bilinmiyor."; !strings.Contains(stderr, want) {
+		t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+	}
+}
+
 func TestCheckpointWarningsGoToStderr(t *testing.T) {
 	const progressFile = "gih-sorgu-progress.json"
 	isolate(t)

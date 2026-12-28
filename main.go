@@ -2994,7 +2994,7 @@ func (b *batchRunner) runAll(ctx context.Context, domains []string) bool {
 	var delay time.Duration // no wait before the first domain
 	for i, domain := range domains {
 		if waitFor(ctx, delay) != nil {
-			reportInterrupted(i, len(domains))
+			b.reportInterrupted(len(domains))
 			return false
 		}
 		delay = time.Duration(b.cfg.RateLimitDelay) * time.Millisecond
@@ -3004,7 +3004,7 @@ func (b *batchRunner) runAll(ctx context.Context, domains []string) bool {
 		}
 		if !b.queryDomain(ctx, domain) {
 			if ctx.Err() != nil {
-				reportInterrupted(i, len(domains))
+				b.reportInterrupted(len(domains))
 				return false
 			}
 			b.reportStop(len(domains) - i - 1)
@@ -3027,9 +3027,23 @@ func (b *batchRunner) reportStop(open int) {
 	fmt.Fprintf(os.Stderr, "\n⛔ %s\n", message)
 }
 
-// reportInterrupted tells how many domains were done before the cancellation.
-func reportInterrupted(done, total int) {
-	message := fmt.Sprintf("İptal edildi. %d/%d site tamamlandı.", done, total)
+// reportInterrupted tells how many domains were done before the cancellation. A
+// failed or unreadable domain is not done, because --resume queries it again.
+func (b *batchRunner) reportInterrupted(total int) {
+	unknown := 0
+	for _, r := range b.results {
+		if !r.Parsed {
+			unknown++
+		}
+	}
+	message := fmt.Sprintf("İptal edildi. %d/%d site tamamlandı", len(b.results)-unknown, total)
+	if b.failed > 0 {
+		message += fmt.Sprintf(", %d hatalı", b.failed)
+	}
+	if unknown > 0 {
+		message += fmt.Sprintf(", %d bilinmiyor", unknown)
+	}
+	message += "."
 	if jsonOutputMode {
 		outputJSONError(JSONErrorOutput{Error: message, ErrorCode: ErrorCodeInterrupted})
 		return
