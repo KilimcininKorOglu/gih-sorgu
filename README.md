@@ -71,13 +71,13 @@ Windows'ta aynı hedefler `build.bat <hedef>` ile çalışır. `build.bat` argü
 GEMINI_API_KEY=your_api_key_here
 ```
 
-| Değişken            | Zorunlu | Varsayılan         | Açıklama                                  |
-|---------------------|---------|--------------------|-------------------------------------------|
-| `GEMINI_API_KEY`    | Evet    | -                  | Google Gemini API anahtarı                |
-| `GEMINI_MODEL`      | -       | `gemini-2.5-flash` | Kullanılacak Gemini modeli                |
-| `GEMINI_MAX_TOKENS` | -       | `256`              | Maksimum çıktı token sayısı (1-8192)      |
-| `USER_AGENT`        | -       | Firefox UA         | HTTP isteklerinde User-Agent              |
-| `RATE_LIMIT_DELAY`  | -       | `500`              | Sorgular arası bekleme (ms, en çok 10000) |
+| Değişken            | Zorunlu | Varsayılan              | Açıklama                                  |
+|---------------------|---------|-------------------------|-------------------------------------------|
+| `GEMINI_API_KEY`    | Evet    | -                       | Google Gemini API anahtarı                |
+| `GEMINI_MODEL`      | -       | `gemini-3.5-flash-lite` | Kullanılacak Gemini modeli                |
+| `GEMINI_MAX_TOKENS` | -       | `256`                   | Maksimum çıktı token sayısı (1-8192)      |
+| `USER_AGENT`        | -       | Firefox UA              | HTTP isteklerinde User-Agent              |
+| `RATE_LIMIT_DELAY`  | -       | `500`                   | Sorgular arası bekleme (ms, en çok 10000) |
 
 `RATE_LIMIT_DELAY` için `0` verilirse sorgular arasında beklenmez. Sayı olmayan bir değer verilirse varsayılan 500 ms kullanılır. `.env` satırlarındaki `export ` öneki desteklenir. Hatalı satırlar için stderr'e uyarı yazılır.
 

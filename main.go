@@ -78,7 +78,7 @@ const (
 
 // Default values
 const (
-	DefaultGeminiModel    = "gemini-2.5-flash"
+	DefaultGeminiModel    = "gemini-3.5-flash-lite"
 	DefaultMaxTokens      = 256
 	DefaultUserAgent      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0"
 	DefaultRateLimitDelay = 500
@@ -2135,14 +2135,14 @@ TUI Modu:
 
 Ortam Değişkenleri (.env dosyası veya sistem ortamı):
   GEMINI_API_KEY      Google Gemini API anahtarı (ZORUNLU)
-  GEMINI_MODEL        Gemini model adı (varsayılan: gemini-2.5-flash)
+  GEMINI_MODEL        Gemini model adı (varsayılan: gemini-3.5-flash-lite)
   GEMINI_MAX_TOKENS   Maksimum token sayısı (varsayılan: 256)
   RATE_LIMIT_DELAY    Sorgular arası bekleme ms (varsayılan: 500, 0: bekleme yok)
   USER_AGENT          HTTP istekleri için User-Agent (varsayılan: Firefox)
 
 .env Dosyası Örneği:
   GEMINI_API_KEY=AIzaSy...your_api_key_here
-  GEMINI_MODEL=gemini-2.5-flash
+  GEMINI_MODEL=gemini-3.5-flash-lite
 
 API Anahtarı Alma:
   https://aistudio.google.com/app/apikey
