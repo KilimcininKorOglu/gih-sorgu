@@ -442,8 +442,12 @@ func TestDecompressResponse(t *testing.T) {
 	t.Run("gzip", func(t *testing.T) {
 		var buf bytes.Buffer
 		gz := gzip.NewWriter(&buf)
-		_, _ = gz.Write([]byte("test data"))
-		_ = gz.Close()
+		if _, err := gz.Write([]byte("test data")); err != nil {
+			t.Fatalf("gzip write: %v", err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatalf("gzip close: %v", err)
+		}
 
 		body := io.NopCloser(&buf)
 		got, err := decompressResponse(body, "gzip")
@@ -468,26 +472,13 @@ func TestDecompressResponse(t *testing.T) {
 }
 
 func TestOutputJSONError(t *testing.T) {
-	oldStdout := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe error: %v", err)
-	}
-	os.Stdout = w
-
 	domain := "example.com"
-	outputJSONError(&domain, "test error", ErrorCodeNetworkError)
-
-	_ = w.Close()
-	os.Stdout = oldStdout
-
-	out, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatalf("read captured stdout: %v", err)
-	}
+	out, _ := captureOutput(t, func() {
+		outputJSONError(&domain, "test error", ErrorCodeNetworkError)
+	})
 
 	var got JSONErrorOutput
-	if err := json.Unmarshal(out, &got); err != nil {
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("unmarshal output: %v", err)
 	}
 
