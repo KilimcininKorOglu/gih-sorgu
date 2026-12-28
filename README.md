@@ -124,6 +124,10 @@ Argümansız çalıştırınca interaktif TUI açılır (Windows'ta exe'ye çift
 ./gih-sorgu --version
 ```
 
+Domain yerine tarayıcıdan kopyalanan bir adres de verilebilir. `https://example.com/sayfa` için `example.com` sorgulanır. `türkçe.com` gibi ASCII dışı harf içeren domainler otomatik olarak punycode biçimine (`xn--...`) çevrilir. Aynı kurallar liste dosyasında ve TUI'de de geçerlidir.
+
+Bilinmeyen bir seçenek verilirse program sorgu yapmadan 2 koduyla kapanır.
+
 ### Toplu Sorgu ve Devam Etme
 
 Birden fazla domain sorgulandığında:

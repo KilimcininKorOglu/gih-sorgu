@@ -61,6 +61,72 @@ func TestIsValidDomain(t *testing.T) {
 	}
 }
 
+// The punycode forms are the ones that browsers send for these names.
+func TestRunAcceptsPastedAddresses(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string // queried domain, empty when the input must be refused
+	}{
+		{"https://example.com/", "example.com"},
+		{"http://www.example.com:8080/a/b?q=1#top", "www.example.com"},
+		{"example.com/path", "example.com"},
+		{"  example.com  ", "example.com"},
+		{"https://user:secret@example.com/", "example.com"},
+		{"türkçe.com", "xn--trke-2oa7j.com"},
+		{"https://TÜRKÇE.com/sayfa", "xn--trke-2oa7j.com"},
+		{"münchen.de", "xn--mnchen-3ya.de"},
+		{"r3---sn.example.com", "r3---sn.example.com"},
+		{"user@example.com", ""},
+		{"https://", ""},
+		{"https:///path", ""},
+		{"http://[::1]/", ""},
+		{"exa mple.com", ""},
+		{"example.com&domain_name=example.org", ""},
+		{"exa\u200bmple..com", ""},
+		{"http://%zz/", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			useFakeSite(t, site)
+			wantCode := ExitSuccess
+			if tt.want == "" {
+				wantCode = ExitInvalidArgs
+			}
+			code, stdout, stderr := runCLI(t, "--json", tt.input)
+			if got := strings.Join(site.queries, ","); code != wantCode || got != tt.want {
+				t.Fatalf("exit code = %d, queried %q; want %d and %q", code, got, wantCode, tt.want)
+			}
+			if strings.Contains(stdout+stderr, "secret") {
+				t.Fatalf("output holds the password of the address: %s%s", stdout, stderr)
+			}
+		})
+	}
+}
+
+func TestRunQueriesAddressAndDomainOnce(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	useFakeSite(t, site)
+	writeFile(t, "sites.txt", "https://example.com/\nEXAMPLE.com\ntürkçe.com\nxn--trke-2oa7j.com\n")
+	runCLI(t, "--json", "--liste", "sites.txt")
+	if got := strings.Join(site.queries, ","); got != "example.com,xn--trke-2oa7j.com" {
+		t.Fatalf("queries = %q, want each domain once", got)
+	}
+}
+
+func TestTUIAcceptsPastedAddress(t *testing.T) {
+	isolate(t)
+	m := newTestModel()
+	m.textInput.SetValue("https://türkçe.com/")
+	m, _ = press(t, m, keyMsg(tea.KeyEnter))
+	if m.state != stateQuerying || m.currentQuery != "xn--trke-2oa7j.com" {
+		t.Fatalf("state = %v, query = %q; want the punycode domain queried", m.state, m.currentQuery)
+	}
+}
+
 func TestParseArgs(t *testing.T) {
 	tests := []struct {
 		name string

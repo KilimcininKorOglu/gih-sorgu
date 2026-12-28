@@ -40,10 +40,12 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"golang.org/x/net/idna"
 )
 
 // ============================================================================
@@ -814,8 +816,9 @@ func (m TUIModel) showInput() (TUIModel, tea.Cmd) {
 }
 
 // startQuery queries a valid domain and shows an error for an invalid one.
-func (m TUIModel) startQuery(domain string) (TUIModel, tea.Cmd) {
-	if err := validateDomain(domain); err != nil {
+func (m TUIModel) startQuery(input string) (TUIModel, tea.Cmd) {
+	domain, err := normalizeDomain(input)
+	if err != nil {
 		m.errorMsg = "Geçersiz domain: " + err.Error()
 		m.state = stateError
 		return m, nil
@@ -1378,6 +1381,47 @@ func isASCIILetter(r rune) bool {
 // isASCIIDigit reports whether r is an ASCII digit.
 func isASCIIDigit(r rune) bool {
 	return r >= '0' && r <= '9'
+}
+
+// normalizeDomain returns the valid domain of a user input. The input can be a
+// domain, a pasted address or a name with letters outside ASCII, which becomes
+// its punycode form.
+func normalizeDomain(input string) (string, error) {
+	domain := hostOf(strings.TrimSpace(input))
+	if !isASCII(domain) {
+		ascii, err := idna.Lookup.ToASCII(domain)
+		if err != nil {
+			return "", fmt.Errorf("domain punycode biçimine çevrilemedi: %w", err)
+		}
+		domain = ascii
+	}
+	if err := validateDomain(domain); err != nil {
+		return "", err
+	}
+	return domain, nil
+}
+
+// hostOf returns the host of an address with or without a scheme. An input that
+// is no address comes back unchanged, so the validation names its problem.
+func hostOf(input string) string {
+	address := input
+	if !strings.Contains(input, "://") {
+		address = "//" + input
+	}
+	u, err := url.Parse(address)
+	if err != nil || (u.User != nil && address != input) {
+		return input
+	}
+	return u.Hostname()
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // validateDomain checks a domain name and returns a specific error describing
@@ -2479,16 +2523,13 @@ func collectDomains(args *CLIArgs) ([]string, bool) {
 func filterDomains(domains []string) []string {
 	var validDomains []string
 	seenDomains := make(map[string]bool, len(domains))
-	for _, d := range domains {
-		if verr := validateDomain(d); verr != nil {
-			if jsonOutputMode {
-				log("Geçersiz domain atlandı (%s): %s\n", d, verr)
-			} else {
-				fmt.Fprintf(os.Stderr, "⚠️ Geçersiz domain atlandı (%s): %s\n", d, verr)
-			}
+	for _, input := range domains {
+		d, err := normalizeDomain(input)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "⚠️ Geçersiz domain atlandı (%s): %s\n", input, err)
 			continue
 		}
-		key := strings.ToLower(strings.TrimSpace(d))
+		key := strings.ToLower(d)
 		if seenDomains[key] {
 			continue
 		}
