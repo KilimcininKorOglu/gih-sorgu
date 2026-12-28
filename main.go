@@ -1105,40 +1105,56 @@ func (m TUIModel) renderResult() string {
 		return ""
 	}
 
-	var content strings.Builder
+	text := describeResult(m.result, m.duration)
+	blocks := []string{
+		strings.Join(text.header, "\n"),
+		text.style.Render(text.status),
+		strings.Join(text.details, "\n"),
+	}
+	if text.message != "" {
+		blocks = append(blocks, text.message)
+	}
+	content := strings.Join(blocks, "\n\n")
+	return resultBoxStyle.Render(wrapText(content, m.width-resultBoxStyle.GetHorizontalFrameSize()))
+}
 
-	// Domain header
-	fmt.Fprintf(&content, "📌 Domain: %s\n", m.result.Domain)
-	fmt.Fprintf(&content, "⏱️  Süre: %s\n\n", formatDuration(m.duration))
+// resultText holds the lines that describe a result. The TUI and the text
+// output show the same lines and differ only in the frame around them.
+type resultText struct {
+	header  []string
+	status  string
+	style   lipgloss.Style // style of status in the TUI
+	details []string
+	message string // empty without a message of the site
+}
 
-	// Status
-	if !m.result.Parsed {
-		content.WriteString(errorMsgStyle.Render("⚠️ Durum: BİLİNMİYOR"))
-		content.WriteString("\n\n")
-		content.WriteString("Yanıt ayrıştırılamadı. Site yapısı değişmiş olabilir.")
-	} else if m.result.EngelliMi {
-		content.WriteString(blockedStyle.Render("🚫 Durum: ENGELLİ"))
-		content.WriteString("\n\n")
-
-		fmt.Fprintf(&content, "👪 Aile Profili: %s\n", profileText(m.result.AileProfili))
-		fmt.Fprintf(&content, "👶 Çocuk Profili: %s\n", childProfileText(m.result))
-
-		if m.result.EngelTarihi != nil {
-			fmt.Fprintf(&content, "\n📅 Engel Tarihi: %s", *m.result.EngelTarihi)
-		}
-	} else {
-		content.WriteString(accessibleStyle.Render("✅ Durum: ERİŞİLEBİLİR"))
-		content.WriteString("\n\n")
-
-		content.WriteString("👪 Aile Profili: ✅ Erişilebilir\n")
-		content.WriteString("👶 Çocuk Profili: ✅ Erişilebilir\n")
+// describeResult returns the lines for a result.
+func describeResult(result *QueryResult, duration time.Duration) resultText {
+	text := resultText{header: []string{"📌 Domain: " + result.Domain}}
+	if duration > 0 {
+		text.header = append(text.header, "⏱️  Sorgu Süresi: "+formatDuration(duration))
+	}
+	if result.Mesaj != nil {
+		text.message = "📝 Mesaj: " + *result.Mesaj
 	}
 
-	if m.result.Mesaj != nil {
-		fmt.Fprintf(&content, "\n💬 Mesaj: %s", *m.result.Mesaj)
+	if !result.Parsed {
+		text.status, text.style = "⚠️ Durum: BİLİNMİYOR", errorMsgStyle
+		text.details = []string{"Yanıt ayrıştırılamadı. Site yapısı değişmiş olabilir."}
+		return text
 	}
-
-	return resultBoxStyle.Render(wrapText(content.String(), m.width-resultBoxStyle.GetHorizontalFrameSize()))
+	text.status, text.style = "✅ Durum: ERİŞİLEBİLİR", accessibleStyle
+	if result.EngelliMi {
+		text.status, text.style = "🚫 Durum: ENGELLİ", blockedStyle
+	}
+	text.details = []string{
+		"👪 Aile Profili: " + profileText(result.AileProfili),
+		"👶 Çocuk Profili: " + childProfileText(result),
+	}
+	if result.EngelliMi && result.EngelTarihi != nil {
+		text.details = append(text.details, "📅 Engel Tarihi: "+*result.EngelTarihi)
+	}
+	return text
 }
 
 // profileText returns the icon and the text of a profile status.
@@ -2334,42 +2350,18 @@ func firstGroup(re *regexp.Regexp, s string) *string {
 
 // printResult prints result in text format
 func printResult(result *QueryResult, duration time.Duration) {
-	fmt.Println()
-	fmt.Println(strings.Repeat("═", 60))
-	fmt.Printf("📌 Domain: %s\n", result.Domain)
-	if duration > 0 {
-		fmt.Printf("⏱️  Sorgu Süresi: %s\n", formatDuration(duration))
+	double, single := strings.Repeat("═", 60), strings.Repeat("─", 60)
+	text := describeResult(result, duration)
+
+	lines := []string{"", double}
+	lines = append(lines, text.header...)
+	lines = append(lines, double, text.status, single)
+	lines = append(lines, text.details...)
+	if text.message != "" {
+		lines = append(lines, single, text.message)
 	}
-	fmt.Println(strings.Repeat("═", 60))
-
-	if !result.Parsed {
-		fmt.Println("⚠️ Durum: BİLİNMİYOR")
-		fmt.Println(strings.Repeat("─", 60))
-		fmt.Println("Yanıt ayrıştırılamadı. Site yapısı değişmiş olabilir.")
-	} else if result.EngelliMi {
-		fmt.Println("🚫 Durum: ENGELLİ")
-		fmt.Println(strings.Repeat("─", 60))
-
-		fmt.Printf("👪 Aile Profili: %s\n", profileText(result.AileProfili))
-		fmt.Printf("👶 Çocuk Profili: %s\n", childProfileText(result))
-
-		if result.EngelTarihi != nil {
-			fmt.Printf("📅 Engel Tarihi: %s\n", *result.EngelTarihi)
-		}
-	} else {
-		fmt.Println("✅ Durum: ERİŞİLEBİLİR")
-		fmt.Println(strings.Repeat("─", 60))
-		fmt.Println("👪 Aile Profili: ✅ Erişilebilir")
-		fmt.Println("👶 Çocuk Profili: ✅ Erişilebilir")
-	}
-
-	if result.Mesaj != nil {
-		fmt.Println(strings.Repeat("─", 60))
-		fmt.Printf("📝 Mesaj: %s\n", *result.Mesaj)
-	}
-
-	fmt.Println(strings.Repeat("═", 60))
-	fmt.Println()
+	lines = append(lines, double, "")
+	fmt.Println(strings.Join(lines, "\n"))
 }
 
 // outputJSON outputs result in JSON format
