@@ -2312,10 +2312,16 @@ func sorgulaSite(ctx context.Context, domain, captchaCode string, session *Sessi
 
 	html = string(body)
 	if message := siteMessage(formErrorRegex, html); message != nil && !isCaptchaError(html) {
-		return "", fmt.Errorf("sorgu başarısız: %s", *message)
+		return "", &formError{message: *message}
 	}
 	return html, nil
 }
+
+// formError is a message of the site that refuses the form of one domain. The
+// site itself works.
+type formError struct{ message string }
+
+func (e *formError) Error() string { return "sorgu başarısız: " + e.message }
 
 // isCaptchaError checks if the site rejected the CAPTCHA code
 func isCaptchaError(html string) bool {
@@ -2970,9 +2976,9 @@ func printBatchHeader(cfg *Config, validDomains []string) {
 	log("🌐 User-Agent: %s\n\n", cfg.UserAgent)
 }
 
-// maxConsecutiveGeminiFailures is the number of failed domains in a row after
-// which a batch stops.
-const maxConsecutiveGeminiFailures = 5
+// maxFailuresInRow is the number of domains in a row that failed because of the
+// same service after which a batch stops.
+const maxFailuresInRow = 5
 
 // batchRunner queries domains one after another and keeps the state they share.
 type batchRunner struct {
@@ -2984,7 +2990,8 @@ type batchRunner struct {
 	results        []*QueryResult
 	exitCode       int
 	failed         int    // domains without a result
-	geminiFailures int    // failed domains in a row because of Gemini
+	failingService string // service that failed for the last domains
+	failuresInRow  int    // failed domains in a row because of failingService
 	stopReason     string // why the batch must stop; empty while it can go on
 }
 
@@ -3119,7 +3126,7 @@ func (b *batchRunner) attempt(ctx context.Context, domain string, retry int) (st
 // code, unless a failed domain already set it. So does a result that could not
 // be printed; it also returns false, because the next one would be lost too.
 func (b *batchRunner) recordResult(result *QueryResult, queryDuration time.Duration) bool {
-	b.geminiFailures = 0
+	b.failuresInRow = 0
 	b.results = append(b.results, result)
 	printTo := printResult
 	if jsonOutputMode {
@@ -3170,8 +3177,8 @@ func (b *batchRunner) mergeProgress() {
 }
 
 // recordFailure prints the error of a domain and sets the exit code. It returns
-// false when too many domains in a row failed because of Gemini, or when the
-// error could not be printed.
+// false when too many domains in a row failed because of the same service, or
+// when the error could not be printed.
 func (b *batchRunner) recordFailure(domain string, err error, queryDuration time.Duration) bool {
 	durationMs, durationFormatted := queryDuration.Milliseconds(), formatDuration(queryDuration)
 	errorCode := classifyError(err)
@@ -3191,15 +3198,32 @@ func (b *batchRunner) recordFailure(domain string, err error, queryDuration time
 		fmt.Fprintf(os.Stderr, "❌ %s sorgulanırken hata (%s): %s\n", domain, durationFormatted, err)
 	}
 
-	if !isGeminiError(err) {
-		b.geminiFailures = 0
+	return b.countFailure(failedService(err))
+}
+
+// failedService returns the service that every domain needs and that caused err.
+// It is empty when the site refused only this domain.
+func failedService(err error) string {
+	if _, ok := errors.AsType[*formError](err); ok {
+		return ""
+	}
+	if isGeminiError(err) {
+		return "Gemini API"
+	}
+	return "guvenlinet.org.tr"
+}
+
+// countFailure counts the domains in a row that failed because of the same
+// service. It returns false when the batch must stop.
+func (b *batchRunner) countFailure(service string) bool {
+	if service != b.failingService {
+		b.failingService, b.failuresInRow = service, 0
+	}
+	b.failuresInRow++
+	if service == "" || b.failuresInRow < maxFailuresInRow {
 		return true
 	}
-	b.geminiFailures++
-	if b.geminiFailures < maxConsecutiveGeminiFailures {
-		return true
-	}
-	b.stopReason = fmt.Sprintf("Gemini API art arda %d kez başarısız oldu", b.geminiFailures)
+	b.stopReason = fmt.Sprintf("%s art arda %d domainde başarısız oldu", service, b.failuresInRow)
 	return false
 }
 

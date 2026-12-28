@@ -165,7 +165,7 @@ Her başarılı sorgudan sonra ilerleme bir checkpoint dosyasına yazılır:
 
 Tek domain sorgusu checkpoint dosyası yazmaz. Checkpoint dosyası otomatik silinmez. `--resume` olmadan başlatılan yeni bir toplu sorgu, ilk sonucu aldığında dosyanın üzerine yazar. Bundan önce kesilirse eski kayıt kalır.
 
-Gemini API art arda 5 kez başarısız olursa toplu sorgu güvenlik için durdurulur. Özet, sorgulanmayan domainleri ayrı sayar. `--json` çıktısının sonuna `BATCH_STOPPED` kodlu bir hata nesnesi yazılır.
+Gemini API veya guvenlinet.org.tr art arda 5 domainde başarısız olursa toplu sorgu durdurulur. Kalan domainler daha sonra `--resume` ile sorgulanabilir. Özet, sorgulanmayan domainleri ayrı sayar. `--json` çıktısının sonuna `BATCH_STOPPED` kodlu bir hata nesnesi yazılır.
 
 ## Örnek Çıktı
 

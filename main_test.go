@@ -1676,6 +1676,52 @@ func TestRunStopsBatchAfterFiveGeminiFailures(t *testing.T) {
 	assertJSONErrors(t, stdout, append(codes, "BATCH_STOPPED")...)
 }
 
+func TestBatchStopsAfterFiveSiteFailuresInARow(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	useFakeSite(t, site)
+	runner := &batchRunner{cfg: testConfig(), progress: &BatchProgress{}}
+	// fail lets a query fail for real and reports whether the batch goes on
+	fail := func() (ok bool) {
+		captureOutput(t, func() {
+			_, failure := runner.attempt(t.Context(), "example.com", 0)
+			if failure == nil {
+				t.Fatal("attempt succeeded, want a failure")
+			}
+			ok = runner.recordFailure("example.com", failure.err, time.Second)
+		})
+		return ok
+	}
+
+	answer := func(html string) func() {
+		return func() { site.queryHTML = func(string, int) string { return html } }
+	}
+	steps := []struct {
+		name    string
+		prepare func()
+		times   int
+	}{
+		{"form error, which concerns one domain", answer(badTokenHTML), 6},
+		{"rejected code", answer(wrongCodeHTML), 2},
+		{"unavailable query page", func() { site.queryStatus = http.StatusServiceUnavailable }, 1},
+		{"blocked CAPTCHA", func() { site.captchaBody = "<html>Request Rejected</html>" }, 1},
+	}
+	for _, step := range steps {
+		step.prepare()
+		for range step.times {
+			if !fail() {
+				t.Fatalf("the batch stopped too early: %s", step.name)
+			}
+		}
+	}
+	if fail() || !strings.Contains(runner.stopReason, "guvenlinet.org.tr") {
+		t.Errorf("stop reason = %q, want a stop that names the site after 5 failures", runner.stopReason)
+	}
+	if runner.exitCode != ExitNetworkError {
+		t.Errorf("exit code = %d, want %d", runner.exitCode, ExitNetworkError)
+	}
+}
+
 // The count agrees with the domains that --resume skips.
 func TestInterruptedBatchCountsOnlyReadableResults(t *testing.T) {
 	isolate(t)
@@ -2896,8 +2942,8 @@ func TestGeminiFailuresAreAPIErrors(t *testing.T) {
 
 			runner := &batchRunner{}
 			captureOutput(t, func() { runner.recordFailure("example.com", err, time.Second) })
-			if runner.exitCode != ExitAPIError || runner.geminiFailures != 1 {
-				t.Errorf("exit code = %d, Gemini failures = %d; want %d and 1", runner.exitCode, runner.geminiFailures, ExitAPIError)
+			if runner.exitCode != ExitAPIError || runner.failingService != "Gemini API" {
+				t.Errorf("exit code = %d, failed service = %q; want %d and Gemini", runner.exitCode, runner.failingService, ExitAPIError)
 			}
 		})
 	}
