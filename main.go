@@ -82,6 +82,7 @@ const (
 	ErrorCodeCaptchaSolveError = "CAPTCHA_SOLVE_ERROR"
 	ErrorCodeGeneralError      = "GENERAL_ERROR"
 	ErrorCodeInterrupted       = "INTERRUPTED"
+	ErrorCodeBatchStopped      = "BATCH_STOPPED"
 )
 
 // Default values
@@ -2823,7 +2824,7 @@ func runQueries(args *CLIArgs) int {
 		return ExitInterrupted
 	}
 	if !jsonOutputMode && len(validDomains) > 1 {
-		printSummary(runner.results, len(validDomains))
+		printSummary(runner.results, runner.failed, len(validDomains))
 	}
 	return runner.exitCode
 }
@@ -2952,7 +2953,9 @@ type batchRunner struct {
 	session        *SessionCache // nil makes the next attempt open a new session
 	results        []*QueryResult
 	exitCode       int
-	geminiFailures int // failed domains in a row because of Gemini
+	failed         int    // domains without a result
+	geminiFailures int    // failed domains in a row because of Gemini
+	stopReason     string // why the batch must stop; empty while it can go on
 }
 
 // runAll queries the domains in order. It returns false when ctx was cancelled
@@ -2974,10 +2977,24 @@ func (b *batchRunner) runAll(ctx context.Context, domains []string) bool {
 				reportInterrupted(i, len(domains))
 				return false
 			}
+			b.reportStop(len(domains) - i - 1)
 			return true
 		}
 	}
 	return true
+}
+
+// reportStop tells why the batch stopped and how many domains it did not query.
+func (b *batchRunner) reportStop(open int) {
+	if b.stopReason == "" || open == 0 {
+		return
+	}
+	message := fmt.Sprintf("%s, toplu sorgu durduruldu. %d domain sorgulanmadı.", b.stopReason, open)
+	if jsonOutputMode {
+		outputJSONError(JSONErrorOutput{Error: message, ErrorCode: ErrorCodeBatchStopped})
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\n⛔ %s\n", message)
 }
 
 // reportInterrupted tells how many domains were done before the cancellation.
@@ -3113,6 +3130,7 @@ func (b *batchRunner) recordFailure(domain string, err error, queryDuration time
 	durationMs, durationFormatted := queryDuration.Milliseconds(), formatDuration(queryDuration)
 	errorCode := classifyError(err)
 	b.exitCode = failureExitCode(errorCode)
+	b.failed++
 	if jsonOutputMode {
 		if !outputJSONError(JSONErrorOutput{
 			QueryDuration:          &durationMs,
@@ -3134,12 +3152,13 @@ func (b *batchRunner) recordFailure(domain string, err error, queryDuration time
 	if b.geminiFailures < maxConsecutiveGeminiFailures {
 		return true
 	}
-	fmt.Fprintf(os.Stderr, "\n⛔ Gemini API art arda %d kez başarısız oldu, toplu sorgu durduruldu.\n", b.geminiFailures)
+	b.stopReason = fmt.Sprintf("Gemini API art arda %d kez başarısız oldu", b.geminiFailures)
 	return false
 }
 
-// printSummary prints the result counts of a batch with total domains.
-func printSummary(results []*QueryResult, total int) {
+// printSummary prints the result counts of a batch with total domains. The
+// domains that are neither in results nor failed were not queried.
+func printSummary(results []*QueryResult, failed, total int) {
 	fmt.Println("\n📊 ÖZET")
 	fmt.Println(strings.Repeat("═", 60))
 
@@ -3155,7 +3174,6 @@ func printSummary(results []*QueryResult, total int) {
 			accessible++
 		}
 	}
-	failed := total - len(results)
 
 	fmt.Printf("   🚫 Engelli: %d\n", blocked)
 	fmt.Printf("   ✅ Erişilebilir: %d\n", accessible)
@@ -3164,6 +3182,9 @@ func printSummary(results []*QueryResult, total int) {
 	}
 	if failed > 0 {
 		fmt.Printf("   ❓ Hatalı: %d\n", failed)
+	}
+	if open := total - len(results) - failed; open > 0 {
+		fmt.Printf("   ⏸️  Sorgulanmadı: %d\n", open)
 	}
 	fmt.Println(strings.Repeat("═", 60))
 }

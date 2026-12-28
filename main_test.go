@@ -1667,11 +1667,40 @@ func TestRunStopsBatchAfterFiveGeminiFailures(t *testing.T) {
 	if site.sessionCalls != 1 {
 		t.Fatalf("session requests = %d, want 1 because a Gemini failure keeps the session", site.sessionCalls)
 	}
-	codes := make([]string, 5)
-	for i := range codes {
-		codes[i] = ErrorCodeAPIAuthError
+	codes := slices.Repeat([]string{ErrorCodeAPIAuthError}, 5)
+	assertJSONErrors(t, stdout, append(codes, "BATCH_STOPPED")...)
+}
+
+func TestStoppedBatchReportsDomainsItDidNotQuery(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	site.geminiStatus, site.geminiBody = http.StatusUnauthorized, geminiAuthBody
+	useFakeSite(t, site)
+	var domains []string
+	for i := range 7 {
+		domains = append(domains, fmt.Sprintf("d%d.example.com", i))
 	}
-	assertJSONErrors(t, stdout, codes...)
+
+	_, stdout, _ := runCLI(t, append([]string{"--json"}, domains...)...)
+	objects := decodeJSONStream(t, stdout)
+	last := objects[len(objects)-1]
+	if text, _ := last["error"].(string); last["domain"] != nil || !strings.Contains(text, "2 domain sorgulanmadı") {
+		t.Errorf("last object = %v, want the stop without a domain and the 2 open domains", last)
+	}
+
+	_, stdout, stderr := runCLI(t, domains...)
+	for _, want := range []string{"Hatalı: 5\n", "Sorgulanmadı: 2\n"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("summary does not contain %q:\n%s", want, stdout)
+		}
+	}
+	if !strings.Contains(stderr, "2 domain sorgulanmadı") {
+		t.Errorf("stderr does not report the stop:\n%s", stderr)
+	}
+
+	// Every domain was queried, so nothing was stopped
+	_, stdout, _ = runCLI(t, append([]string{"--json"}, domains[:5]...)...)
+	assertJSONErrors(t, stdout, slices.Repeat([]string{ErrorCodeAPIAuthError}, 5)...)
 }
 
 func TestRunRetriesWithNewSessionAfterWrongCaptcha(t *testing.T) {
