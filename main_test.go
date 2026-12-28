@@ -1319,6 +1319,25 @@ func TestSolveCaptchaWithGeminiReportsBodyReadError(t *testing.T) {
 	}
 }
 
+func TestDecompressResponseLimitsDecompressedSize(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write(make([]byte, 4*MaxHTMLBodySize)); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+
+	got, err := decompressResponse(&buf, "gzip")
+	if err != nil {
+		t.Fatalf("decompressResponse error: %v", err)
+	}
+	if len(got) > MaxHTMLBodySize {
+		t.Fatalf("decompressed %d bytes, want at most %d", len(got), MaxHTMLBodySize)
+	}
+}
+
 func TestSaveHistoryKeepsBackupWhenHistoryIsUnreadable(t *testing.T) {
 	isolate(t)
 	const backup = `{"version":"1","items":[{"domain":"example.com"}]}`

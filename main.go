@@ -1475,11 +1475,11 @@ func decompressResponse(body io.Reader, encoding string) (data []byte, err error
 			return nil, err
 		}
 		defer func() { err = joinNew(err, reader.Close()) }()
-		return io.ReadAll(reader)
+		return io.ReadAll(io.LimitReader(reader, MaxHTMLBodySize))
 	case "deflate":
 		reader := flate.NewReader(io.LimitReader(body, MaxHTMLBodySize))
 		defer func() { err = joinNew(err, reader.Close()) }()
-		return io.ReadAll(reader)
+		return io.ReadAll(io.LimitReader(reader, MaxHTMLBodySize))
 	default:
 		return io.ReadAll(io.LimitReader(body, MaxHTMLBodySize))
 	}
