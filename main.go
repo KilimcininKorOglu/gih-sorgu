@@ -36,6 +36,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -274,9 +275,12 @@ var (
 	jsonOutputMode bool
 
 	// logsToStderr routes diagnostic log() / logln() output to stderr instead
-	// of stdout. Enabled in JSON mode (keep stdout clean for JSON) and in TUI
-	// mode (avoid corrupting the Bubbletea alt-screen).
+	// of stdout. Enabled in JSON mode (keep stdout clean for JSON).
 	logsToStderr bool
+
+	// logsDisabled drops log() / logln() output. The TUI sets it, because any
+	// line beside the Bubbletea output damages the screen.
+	logsDisabled atomic.Bool
 
 	// HTTP clients
 	secureClient   *http.Client
@@ -437,10 +441,14 @@ func saveHistory(items []HistoryItem) error {
 	}
 
 	// A failed backup does not stop the save
-	if err := backupHistory(); err != nil {
-		log("⚠️ Backup oluşturulamadı: %s\n", err)
+	backupErr := backupHistory()
+	if backupErr != nil {
+		backupErr = fmt.Errorf("geçmiş yedeklenemedi: %w", backupErr)
 	}
-	return writeFileAtomic(historyFileName, data)
+	if err := writeFileAtomic(historyFileName, data); err != nil {
+		return errors.Join(fmt.Errorf("geçmiş kaydedilemedi: %w", err), backupErr)
+	}
+	return backupErr
 }
 
 // backupHistory copies an existing history.json to history.json.bak. A corrupt
@@ -633,6 +641,7 @@ type TUIModel struct {
 	result        *QueryResult
 	duration      time.Duration
 	errorMsg      string
+	notice        string // problem beside the query result, such as a failed history save
 	history       []HistoryItem
 	historyOffset int // Scroll offset for history view
 	tabIndex      int // Current tab cycle index (-1 = not cycling)
@@ -848,8 +857,9 @@ func (m TUIModel) handleQueryMsg(msg QueryMsg) TUIModel {
 	}
 	m.history = upsertHistory(m.history, item)
 
+	m.notice = ""
 	if err := saveHistory(m.history); err != nil {
-		fmt.Fprintf(os.Stderr, "geçmiş kaydedilemedi: %s\n", err)
+		m.notice = err.Error()
 	}
 	return m
 }
@@ -931,17 +941,27 @@ func (m TUIModel) View() string {
 	case stateResult:
 		s.WriteString(m.renderResult())
 		s.WriteString("\n")
+		s.WriteString(m.renderNotice())
 		s.WriteString(" enter: yeni sorgu • esc: çıkış")
 
 	case stateError:
 		s.WriteString(" ")
 		s.WriteString(errorMsgStyle.Render(fmt.Sprintf("❌ Hata: %s", m.errorMsg)))
 		s.WriteString("\n\n")
+		s.WriteString(m.renderNotice())
 		s.WriteString(" enter: yeni sorgu • esc: çıkış")
 	}
 
 	s.WriteString("\n")
 	return s.String()
+}
+
+// renderNotice shows the notice in its own line.
+func (m TUIModel) renderNotice() string {
+	if m.notice == "" {
+		return ""
+	}
+	return fmt.Sprintf(" ⚠️ %s\n", strings.ReplaceAll(m.notice, "\n", "; "))
 }
 
 // renderHistory renders the visible window of the query history
@@ -1073,12 +1093,10 @@ func formatTimeAgo(t time.Time) string {
 }
 
 // runTUI starts the TUI application
-func runTUI(cfg *Config) error {
-	// Route logs to stderr in TUI mode to avoid corrupting the alt-screen
-	logsToStderr = true
-
+func runTUI(cfg *Config, opts ...tea.ProgramOption) error {
 	model := NewTUIModel(cfg)
-	p := tea.NewProgram(model, tea.WithAltScreen())
+	logsDisabled.Store(true)
+	p := tea.NewProgram(model, append(opts, tea.WithAltScreen())...)
 
 	_, err := p.Run()
 	return err
@@ -1147,6 +1165,9 @@ func init() {
 
 // log prints a diagnostic message, routed to stderr when logsToStderr is set
 func log(format string, args ...any) {
+	if logsDisabled.Load() {
+		return
+	}
 	if logsToStderr {
 		fmt.Fprintf(os.Stderr, format, args...)
 	} else {
@@ -1155,13 +1176,7 @@ func log(format string, args ...any) {
 }
 
 // logln prints a diagnostic message with newline, routed to stderr when logsToStderr is set
-func logln(msg string) {
-	if logsToStderr {
-		fmt.Fprintln(os.Stderr, msg)
-	} else {
-		fmt.Println(msg)
-	}
-}
+func logln(msg string) { log("%s\n", msg) }
 
 // ============================================================================
 // UTILITY FUNCTIONS

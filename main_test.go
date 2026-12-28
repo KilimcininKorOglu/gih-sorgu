@@ -1656,15 +1656,18 @@ func TestSaveHistoryKeepsBackupWhenHistoryIsUnreadable(t *testing.T) {
 	}
 }
 
+func writeFile(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(name, []byte(content), 0600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+}
+
 func TestCorruptHistoryFallsBackToBackupAndKeepsIt(t *testing.T) {
 	isolate(t)
 	const backup = `{"version":"1","items":[{"domain":"kept.example.com"}]}`
-	files := map[string]string{"history.json": `{"items":[{"domain":`, "history.json.bak": backup}
-	for name, content := range files {
-		if err := os.WriteFile(name, []byte(content), 0600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
-	}
+	writeFile(t, "history.json", `{"items":[{"domain":`)
+	writeFile(t, "history.json.bak", backup)
 
 	var items []HistoryItem
 	captureOutput(t, func() { items = loadHistory() })
@@ -1672,8 +1675,9 @@ func TestCorruptHistoryFallsBackToBackupAndKeepsIt(t *testing.T) {
 		t.Errorf("loadHistory = %+v, want the item of the backup", items)
 	}
 	captureOutput(t, func() {
-		if err := saveHistory(upsertHistory(items, HistoryItem{Domain: "example.com"})); err != nil {
-			t.Errorf("saveHistory: %v", err)
+		err := saveHistory(upsertHistory(items, HistoryItem{Domain: "example.com"}))
+		if err == nil || !strings.Contains(err.Error(), "yedeklenemedi") {
+			t.Errorf("saveHistory error = %v, want the skipped backup reported", err)
 		}
 	})
 	got, err := os.ReadFile("history.json.bak")
@@ -1989,6 +1993,60 @@ func assertHistoryFile(t *testing.T, wantDomain string) {
 	items := loadHistory()
 	if len(items) == 0 || items[len(items)-1].Domain != wantDomain {
 		t.Fatalf("history.json items = %+v, want the last one for %s", items, wantDomain)
+	}
+}
+
+// The TUI owns the terminal, so a log line on stdout or stderr damages its
+// screen.
+func TestRunTUIWritesNothingBesideTheScreen(t *testing.T) {
+	isolate(t)
+	t.Cleanup(func() { logsDisabled.Store(false) })
+	site := newFakeSite()
+	keysR, keysW := io.Pipe()
+	written := make(chan error, 2)
+	sendKeys := func(keys string) {
+		_, err := keysW.Write([]byte(keys))
+		written <- err
+	}
+	site.onQuery = func(ctx context.Context, _ string) error {
+		go sendKeys("\x03")
+		return waitForCancel(ctx)
+	}
+	useFakeSite(t, site)
+	go sendKeys("example.com\r")
+
+	var screen bytes.Buffer
+	var runErr error
+	stdout, stderr := captureOutput(t, func() {
+		runErr = runTUI(testConfig(), tea.WithInput(keysR), tea.WithOutput(&screen))
+	})
+	if err := errors.Join(runErr, <-written, <-written); err != nil {
+		t.Fatalf("run the TUI: %v", err)
+	}
+	if len(site.queries) != 1 || screen.Len() == 0 {
+		t.Fatalf("queries = %v, screen = %q; want one query and a drawn screen", site.queries, screen.String())
+	}
+	if stdout != "" || stderr != "" {
+		t.Fatalf("stdout = %q, stderr = %q; want nothing beside the screen", stdout, stderr)
+	}
+}
+
+func TestTUIShowsHistorySaveError(t *testing.T) {
+	isolate(t)
+	if err := os.Mkdir("history.json", 0700); err != nil {
+		t.Fatalf("create a directory in place of the file: %v", err)
+	}
+	m := newTestModel()
+	m.state, m.currentQuery = stateQuerying, "example.com"
+	var got TUIModel
+	_, stderr := captureOutput(t, func() {
+		got, _ = press(t, m, QueryMsg{Domain: "example.com", Result: &QueryResult{Domain: "example.com", Parsed: true}})
+	})
+	if !strings.Contains(got.View(), "geçmiş kaydedilemedi") {
+		t.Errorf("view = %q, want the save error", got.View())
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want nothing beside the screen", stderr)
 	}
 }
 
