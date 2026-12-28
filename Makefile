@@ -4,7 +4,7 @@ BINARY_NAME=gih-sorgu
 DIST_DIR=dist
 GOOS=$(shell go env GOOS)
 GOARCH=$(shell go env GOARCH)
-VERSION=$(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo "dev")
+VERSION=$(or $(patsubst v%,%,$(shell git describe --tags --abbrev=0 2>/dev/null)),dev)
 COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || echo "local")
 BUILD_TIME=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS=-s -w -X 'main.Version=$(VERSION)' -X 'main.BuildCommit=$(COMMIT)' -X 'main.BuildTime=$(BUILD_TIME)'
