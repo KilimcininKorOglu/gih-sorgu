@@ -532,8 +532,10 @@ type TUIModel struct {
 	quitting      bool
 }
 
-// QueryMsg is sent when a query completes
+// QueryMsg is sent when a query completes. Domain names the query it answers,
+// so a result that arrives after the query was cancelled can be dropped.
 type QueryMsg struct {
+	Domain   string
 	Result   *QueryResult
 	Duration time.Duration
 	Error    error
@@ -663,8 +665,8 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 
 	case QueryMsg:
-		// Ignore results from a cancelled query
-		if m.currentQuery == "" {
+		// Ignore results from a cancelled query, also when a new query started
+		if m.currentQuery == "" || msg.Domain != m.currentQuery {
 			return m, nil
 		}
 
@@ -758,12 +760,13 @@ func (m TUIModel) queryDomain(domain string) tea.Cmd {
 			// Success
 			result := parseHTML(html, domain)
 			return QueryMsg{
+				Domain:   domain,
 				Result:   result,
 				Duration: time.Since(startTime),
 			}
 		}
 
-		return QueryMsg{Error: lastErr}
+		return QueryMsg{Domain: domain, Error: lastErr}
 	}
 }
 

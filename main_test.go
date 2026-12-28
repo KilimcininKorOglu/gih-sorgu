@@ -1423,7 +1423,7 @@ func TestTUIScrollHistory(t *testing.T) {
 
 func TestTUIQueryMsgIgnoredAfterCancel(t *testing.T) {
 	t.Chdir(t.TempDir())
-	got, _ := press(t, newTestModel(), QueryMsg{Result: &QueryResult{Domain: "example.com", Parsed: true}})
+	got, _ := press(t, newTestModel(), QueryMsg{Domain: "example.com", Result: &QueryResult{Domain: "example.com", Parsed: true}})
 	if got.state != stateInput || got.result != nil || len(got.history) != 0 {
 		t.Fatalf("state %v result %v history %d, want the message ignored", got.state, got.result, len(got.history))
 	}
@@ -1436,7 +1436,7 @@ func TestTUIQueryMsgRecordsError(t *testing.T) {
 	t.Chdir(t.TempDir())
 	m := newTestModel()
 	m.state, m.currentQuery = stateQuerying, "example.com"
-	got, _ := press(t, m, QueryMsg{Error: errors.New("boom")})
+	got, _ := press(t, m, QueryMsg{Domain: "example.com", Error: errors.New("boom")})
 	if got.state != stateError || got.errorMsg != "boom" || len(got.history) != 1 || got.history[0].Error != "boom" {
 		t.Fatalf("state %v error %q history %+v, want an error screen and history entry", got.state, got.errorMsg, got.history)
 	}
@@ -1448,11 +1448,30 @@ func TestTUIQueryMsgRecordsResult(t *testing.T) {
 	result := &QueryResult{Domain: "example.com", Parsed: true}
 	m := newTestModel()
 	m.state, m.currentQuery = stateQuerying, "example.com"
-	got, _ := press(t, m, QueryMsg{Result: result, Duration: time.Second})
+	got, _ := press(t, m, QueryMsg{Domain: "example.com", Result: result, Duration: time.Second})
 	if got.state != stateResult || got.result != result || len(got.history) != 1 || got.history[0].Result != result {
 		t.Fatalf("state %v result %v history %+v, want a result screen and history entry", got.state, got.result, got.history)
 	}
 	assertHistoryFile(t, "example.com")
+}
+
+func TestTUIIgnoresResultOfCancelledQuery(t *testing.T) {
+	isolate(t)
+	useFakeSite(t, newFakeSite())
+	m := newTestModel()
+	m.textInput.SetValue("old.example.com")
+	m, oldQuery := press(t, m, keyMsg(tea.KeyEnter))
+	m, _ = press(t, m, keyMsg(tea.KeyEsc))
+	m.textInput.SetValue("new.example.com")
+	m, _ = press(t, m, keyMsg(tea.KeyEnter))
+
+	got, _ := press(t, m, oldQuery())
+	if got.state != stateQuerying || got.currentQuery != "new.example.com" || got.result != nil || len(got.history) != 0 {
+		t.Fatalf("state %v query %q result %v history %+v, want the old result ignored", got.state, got.currentQuery, got.result, got.history)
+	}
+	if items := loadHistory(); len(items) != 0 {
+		t.Fatalf("history.json items = %+v, want no file written", items)
+	}
 }
 
 func assertHistoryFile(t *testing.T, wantDomain string) {
@@ -1527,7 +1546,7 @@ func TestTUIQueryDomain(t *testing.T) {
 		site := newFakeSite()
 		useFakeSite(t, site)
 		msg, ok := newTestModel().queryDomain("example.com")().(QueryMsg)
-		if !ok || msg.Error != nil || msg.Result == nil || msg.Result.Domain != "example.com" {
+		if !ok || msg.Error != nil || msg.Domain != "example.com" || msg.Result == nil || msg.Result.Domain != "example.com" {
 			t.Fatalf("queryDomain message = %+v, want a result for example.com", msg)
 		}
 	})
