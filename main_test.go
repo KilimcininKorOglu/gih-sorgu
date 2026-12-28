@@ -616,6 +616,16 @@ func TestLoadEnvFileAtEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("key the OS rejects is an error", func(t *testing.T) {
+		envPath := filepath.Join(t.TempDir(), ".env")
+		if err := os.WriteFile(envPath, []byte("GIH_TEST_BAD\x00KEY=value\n"), 0600); err != nil {
+			t.Fatalf("write env file: %v", err)
+		}
+		if err := loadEnvFileAt(envPath); err == nil {
+			t.Fatalf("loadEnvFileAt returned nil, want the os.Setenv error for a key with a NUL byte")
+		}
+	})
+
 	t.Run("quotes, spaces and empty keys", func(t *testing.T) {
 		envPath := filepath.Join(t.TempDir(), ".env")
 		content := "GIH_TEST_SINGLE='single value'\n=orphan\n  GIH_TEST_SPACED  =  spaced  \nGIH_TEST_EQ=a=b\n"

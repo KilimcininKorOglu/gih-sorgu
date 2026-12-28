@@ -1077,8 +1077,8 @@ func formatDuration(d time.Duration) string {
 // .ENV FILE PARSER
 // ============================================================================
 
-// loadEnvFile loads environment variables from .env file
-func loadEnvFileAt(envPath string) error {
+// loadEnvFileAt loads environment variables from the .env file at envPath
+func loadEnvFileAt(envPath string) (err error) {
 	file, err := os.Open(envPath) // #nosec G304 -- user-supplied .env path is expected CLI input
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1086,7 +1086,7 @@ func loadEnvFileAt(envPath string) error {
 		}
 		return err
 	}
-	defer func() { _ = file.Close() }()
+	defer func() { err = errors.Join(err, file.Close()) }()
 
 	// Report the loaded file to stderr (safe in both JSON and TUI modes,
 	// since this runs before any stdout/alt-screen output).
@@ -1133,7 +1133,9 @@ func loadEnvFileAt(envPath string) error {
 
 		// Only set if not already defined (system env takes precedence)
 		if os.Getenv(key) == "" {
-			_ = os.Setenv(key, value)
+			if err := os.Setenv(key, value); err != nil {
+				return fmt.Errorf("%s:%d: %w", envPath, lineNum, err)
+			}
 		}
 	}
 
