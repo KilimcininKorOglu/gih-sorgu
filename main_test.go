@@ -482,11 +482,15 @@ func TestMergeCookies(t *testing.T) {
 	existing := map[string]*http.Cookie{
 		"session": {Name: "session", Value: "old"},
 		"legacy":  {Name: "legacy", Value: "keep"},
+		"deleted": {Name: "deleted", Value: "old"},
+		"expired": {Name: "expired", Value: "old"},
+		"past":    {Name: "past", Value: "old"},
 	}
 	incoming := []*http.Cookie{
 		{Name: "session", Value: "new"},
 		{Name: "deleted", Value: "", MaxAge: 0},
-		{Name: "expired", Value: "", MaxAge: -1},
+		{Name: "expired", Value: "x", MaxAge: -1},
+		{Name: "past", Value: "x", Expires: time.Now().Add(-time.Hour)},
 	}
 
 	got := mergeCookies(existing, parseCookies(incoming))
@@ -496,11 +500,10 @@ func TestMergeCookies(t *testing.T) {
 	if got["legacy"] == nil || got["legacy"].Value != "keep" {
 		t.Fatalf("legacy cookie missing: %v", got["legacy"])
 	}
-	if got["deleted"] != nil {
-		t.Fatalf("deleted cookie should be removed: %v", got["deleted"])
-	}
-	if got["expired"] != nil {
-		t.Fatalf("expired cookie should be removed: %v", got["expired"])
+	for _, name := range []string{"deleted", "expired", "past"} {
+		if got[name] != nil {
+			t.Errorf("cookie %q = %v, want it removed", name, got[name])
+		}
 	}
 }
 
@@ -3600,6 +3603,24 @@ func finishQuery(t *testing.T, m TUIModel, domain, message string) TUIModel {
 	m.state, m.currentQuery = stateQuerying, domain
 	m, _ = press(t, m, QueryMsg{Domain: domain, Result: &QueryResult{Domain: domain, Parsed: true, Mesaj: &message}, Duration: time.Second})
 	return m
+}
+
+func TestHistoryFileIsPrivateAndKeepsTheDuration(t *testing.T) {
+	isolate(t)
+	if err := saveHistory([]HistoryItem{{Domain: "example.com", duration: 1234 * time.Millisecond}}); err != nil {
+		t.Fatal(err)
+	}
+	if items := loadHistory(); len(items) != 1 || items[0].duration != 1234*time.Millisecond {
+		t.Errorf("loaded history = %+v, want one item with 1.234s", items)
+	}
+	info, err := os.Stat(historyFileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Windows has no such mode bits
+	if mode := info.Mode().Perm(); runtime.GOOS != "windows" && mode != 0600 {
+		t.Errorf("mode of the history file = %o, want 600", mode)
+	}
 }
 
 // history.json comes from the current directory, so somebody else can have
