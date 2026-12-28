@@ -1592,6 +1592,40 @@ func validateCaptchaImage(imageData []byte) error {
 func solveCaptchaWithGemini(imageBuffer []byte, cfg *Config) (code string, err error) {
 	logln("🤖 Gemini API ile CAPTCHA çözülüyor...")
 
+	req, err := newGeminiRequest(imageBuffer, cfg)
+	if err != nil {
+		return "", err
+	}
+
+	resp, err := secureClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("Gemini API isteği başarısız: %s", translateNetworkError(err)) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
+	}
+	defer func() { err = errors.Join(err, resp.Body.Close()) }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxGeminiBodySize))
+	if err != nil {
+		return "", fmt.Errorf("Gemini API isteği başarısız: %s", translateNetworkError(err)) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
+	}
+	if resp.StatusCode != 200 {
+		return "", geminiStatusError(resp, body)
+	}
+
+	text, err := parseGeminiText(body)
+	if err != nil {
+		return "", err
+	}
+	code, err = cleanCaptchaCode(text)
+	if err != nil {
+		return "", err
+	}
+
+	log("✅ CAPTCHA çözüldü: %s\n", code)
+	return code, nil
+}
+
+// newGeminiRequest builds the generateContent request for a CAPTCHA image.
+func newGeminiRequest(imageBuffer []byte, cfg *Config) (*http.Request, error) {
 	// Encode image to base64
 	base64Image := base64.StdEncoding.EncodeToString(imageBuffer)
 
@@ -1614,7 +1648,7 @@ func solveCaptchaWithGemini(imageBuffer []byte, cfg *Config) (code string, err e
 
 	jsonBody, err := json.Marshal(reqBody)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	// Build URL
@@ -1625,51 +1659,50 @@ func solveCaptchaWithGemini(imageBuffer []byte, cfg *Config) (code string, err e
 
 	req, err := http.NewRequest("POST", apiURL, bytes.NewReader(jsonBody))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", cfg.GeminiAPIKey)
+	return req, nil
+}
 
-	resp, err := secureClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("Gemini API isteği başarısız: %s", translateNetworkError(err)) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
-	}
-	defer func() { err = errors.Join(err, resp.Body.Close()) }()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxGeminiBodySize))
-	if err != nil {
-		return "", fmt.Errorf("Gemini API isteği başarısız: %s", translateNetworkError(err)) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
-	}
-
-	if resp.StatusCode != 200 {
-		var geminiErr GeminiError
-		if err := json.Unmarshal(body, &geminiErr); err != nil || geminiErr.Error.Message == "" {
-			if geminiErr.Error.Message == "" {
-				preview := string(body)
-				if len(preview) > 200 {
-					preview = preview[:200] + "..."
-				}
-				geminiErr.Error.Message = preview
-			}
-		}
-
-		switch resp.StatusCode {
-		case 429:
-			inner := fmt.Errorf("Gemini API kota aşıldı: HTTP %d [%s]: %s", resp.StatusCode, geminiErr.Error.Status, geminiErr.Error.Message) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
-			if ra := resp.Header.Get("Retry-After"); ra != "" {
-				if secs, err := strconv.Atoi(ra); err == nil && secs > 0 {
-					return "", &RetryAfterError{Inner: inner, RetryAfter: time.Duration(secs) * time.Second}
-				}
-			}
-			return "", inner
-		case 401, 403:
-			return "", fmt.Errorf("Gemini API yetkilendirme hatası: HTTP %d [%s]: %s", resp.StatusCode, geminiErr.Error.Status, geminiErr.Error.Message) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
-		default:
-			return "", fmt.Errorf("Gemini API hatası: HTTP %d [%s]: %s", resp.StatusCode, geminiErr.Error.Status, geminiErr.Error.Message) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
+// geminiStatusError turns a non-200 Gemini response into an error. A quota
+// error carries the delay of the Retry-After header when it has one.
+func geminiStatusError(resp *http.Response, body []byte) error {
+	var geminiErr GeminiError
+	if err := json.Unmarshal(body, &geminiErr); err != nil || geminiErr.Error.Message == "" {
+		// A partly decoded body can still hold the message
+		if geminiErr.Error.Message == "" {
+			geminiErr.Error.Message = bodyPreview(body)
 		}
 	}
+	detail := fmt.Sprintf("HTTP %d [%s]: %s", resp.StatusCode, geminiErr.Error.Status, geminiErr.Error.Message)
 
+	switch resp.StatusCode {
+	case 429:
+		inner := fmt.Errorf("Gemini API kota aşıldı: %s", detail) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
+		if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && secs > 0 {
+			return &RetryAfterError{Inner: inner, RetryAfter: time.Duration(secs) * time.Second}
+		}
+		return inner
+	case 401, 403:
+		return fmt.Errorf("Gemini API yetkilendirme hatası: %s", detail) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
+	default:
+		return fmt.Errorf("Gemini API hatası: %s", detail) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
+	}
+}
+
+// bodyPreview returns the first 200 bytes of a response body for an error text.
+func bodyPreview(body []byte) string {
+	if len(body) > 200 {
+		return string(body[:200]) + "..."
+	}
+	return string(body)
+}
+
+// parseGeminiText returns the text of the first candidate in a Gemini response.
+func parseGeminiText(body []byte) (string, error) {
 	var geminiResp GeminiResponse
 	if err := json.Unmarshal(body, &geminiResp); err != nil {
 		return "", fmt.Errorf("Gemini yanıtı ayrıştırılamadı: %w", err) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
@@ -1694,21 +1727,23 @@ func solveCaptchaWithGemini(imageBuffer []byte, cfg *Config) (code string, err e
 		return "", fmt.Errorf("Gemini API metin yanıtı vermedi") //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
 	}
 
-	// Clean CAPTCHA code - only alphanumeric, preserve original case
-	text := candidate.Content.Parts[0].Text
+	return candidate.Content.Parts[0].Text, nil
+}
+
+// cleanCaptchaCode keeps the ASCII letters and digits of text in their original
+// case and rejects a code with an impossible length.
+func cleanCaptchaCode(text string) (string, error) {
 	var captchaCode strings.Builder
 	for _, r := range text {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+		if isASCIILetter(r) || isASCIIDigit(r) {
 			captchaCode.WriteRune(r)
 		}
 	}
 
-	code = captchaCode.String()
+	code := captchaCode.String()
 	if len(code) < 4 || len(code) > 8 {
 		return "", fmt.Errorf("geçersiz CAPTCHA çıktısı: %q -> %q (%d karakter)", text, code, len(code))
 	}
-
-	log("✅ CAPTCHA çözüldü: %s\n", code)
 	return code, nil
 }
 
