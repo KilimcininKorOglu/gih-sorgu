@@ -1098,6 +1098,7 @@ func TestRunResumeSkipsCompletedDomains(t *testing.T) {
 
 func TestBatchStopsBeforeNextDomainWhenCancelled(t *testing.T) {
 	isolate(t)
+	useFakeSite(t, newFakeSite())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	runner := &batchRunner{cfg: testConfig(), progressFile: "progress.json", progress: &BatchProgress{}}
