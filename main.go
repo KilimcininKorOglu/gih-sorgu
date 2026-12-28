@@ -1738,7 +1738,8 @@ func newGeminiRequest(ctx context.Context, imageBuffer []byte, cfg *Config) (*ht
 }
 
 // geminiStatusError turns a non-200 Gemini response into an error. A quota
-// error carries the delay of the Retry-After header when it has one.
+// error carries the delay of the Retry-After header when it has one, at most
+// MaxRetryDelay.
 func geminiStatusError(resp *http.Response, body []byte) error {
 	var geminiErr GeminiError
 	if err := json.Unmarshal(body, &geminiErr); err != nil || geminiErr.Error.Message == "" {
@@ -1756,6 +1757,7 @@ func geminiStatusError(resp *http.Response, body []byte) error {
 	case 429:
 		inner := fmt.Errorf("Gemini API kota aşıldı: %s", detail) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
 		if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && secs > 0 {
+			secs = min(secs, int(MaxRetryDelay/time.Second))
 			return &RetryAfterError{Inner: inner, RetryAfter: time.Duration(secs) * time.Second}
 		}
 		return inner

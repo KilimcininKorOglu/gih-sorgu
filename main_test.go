@@ -1378,6 +1378,8 @@ func TestSolveCaptchaWithGeminiErrors(t *testing.T) {
 		check  func(t *testing.T, err error)
 	}{
 		{"quota with retry-after", 429, http.Header{"Retry-After": {"7"}}, fixedBody(`{}`), wantRetryAfter(7 * time.Second)},
+		{"quota with a day of retry-after", 429, http.Header{"Retry-After": {"86400"}}, fixedBody(`{}`), wantRetryAfter(MaxRetryDelay)},
+		{"quota with an overflowing retry-after", 429, http.Header{"Retry-After": {"9223372036854775807"}}, fixedBody(`{}`), wantRetryAfter(MaxRetryDelay)},
 		{"quota without retry-after", 429, nil, fixedBody(`{}`), wantRetryAfter(0)},
 		{"unauthorized", 401, nil, fixedBody(geminiAuthBody), wantPermanent},
 		{"invalid key", 400, nil, fixedBody(geminiInvalidKeyBody), wantPermanent},
