@@ -1073,27 +1073,27 @@ func (m TUIModel) render() string {
 		s.WriteString("\n")
 		s.WriteString(m.renderHistory())
 		s.WriteString("\n")
-		s.WriteString(" enter: sorgula • tab: geçmişten seç • ↑↓: kaydır • esc: çıkış")
+		s.WriteString(m.renderInputHelp())
 
 	case stateQuerying:
 		s.WriteString(" ")
 		s.WriteString(statusStyle.Render(fmt.Sprintf("⏳ %s sorgulanıyor...", m.currentQuery)))
 		s.WriteString("\n\n")
 		s.WriteString(" Lütfen bekleyin...\n")
-		s.WriteString(" esc: iptal • ctrl+c: çıkış")
+		s.WriteString(m.renderHelp("esc: iptal", "ctrl+c: çıkış"))
 
 	case stateResult:
 		s.WriteString(m.renderResult())
 		s.WriteString("\n")
 		s.WriteString(m.renderNotice())
-		s.WriteString(" enter/esc: yeni sorgu • ctrl+c: çıkış")
+		s.WriteString(m.renderHelp("enter/esc: yeni sorgu", "ctrl+c: çıkış"))
 
 	case stateError:
 		text := wrapText(fmt.Sprintf("❌ Hata: %s", m.errorMsg), m.width-1)
 		s.WriteString(errorMsgStyle.MarginLeft(1).Render(text))
 		s.WriteString("\n\n")
 		s.WriteString(m.renderNotice())
-		s.WriteString(" enter/esc: yeni sorgu • ctrl+c: çıkış")
+		s.WriteString(m.renderHelp("enter/esc: yeni sorgu", "ctrl+c: çıkış"))
 	}
 
 	s.WriteString("\n")
@@ -1108,6 +1108,29 @@ func wrapText(text string, width int) string {
 		return text
 	}
 	return lipgloss.NewStyle().Width(width).Render(text)
+}
+
+// renderInputHelp lists the keys of the input screen.
+func (m TUIModel) renderInputHelp() string {
+	return m.renderHelp("enter: sorgula", "tab: geçmişten seç", "↑↓: kaydır", "esc: çıkış")
+}
+
+// renderHelp lists keys and starts a new line before a key that does not fit
+// the window. Without a known width all keys stand in one line.
+func (m TUIModel) renderHelp(keys ...string) string {
+	const separator = " • "
+	help := " " + keys[0]
+	width := lipgloss.Width(help)
+	for _, key := range keys[1:] {
+		next := separator + key
+		if m.width > 0 && width+lipgloss.Width(next) > m.width {
+			next, width = " "+key, 0
+			help += "\n"
+		}
+		help += next
+		width += lipgloss.Width(next)
+	}
+	return help
 }
 
 // renderNotice shows the notice in its own line.

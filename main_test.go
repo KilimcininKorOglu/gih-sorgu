@@ -3706,6 +3706,33 @@ func TestProtocolSwitchEndsEveryRequest(t *testing.T) {
 	}
 }
 
+// The renderer cuts a line that is wider than the window.
+func TestTUIHelpFitsTheWindow(t *testing.T) {
+	screens := map[TUIState][]string{
+		stateInput:    {"enter: sorgula", "tab: geçmişten seç", "↑↓: kaydır", "esc: çıkış"},
+		stateQuerying: {"esc: iptal", "ctrl+c: çıkış"},
+		stateResult:   {"enter/esc: yeni sorgu", "ctrl+c: çıkış"},
+		stateError:    {"enter/esc: yeni sorgu", "ctrl+c: çıkış"},
+	}
+	for state, keys := range screens {
+		for _, width := range []int{24, 40, 60, 90} {
+			m, _ := press(t, newTestModel(), tea.WindowSizeMsg{Width: width, Height: 40})
+			m.state = state
+			var fitting []string
+			for line := range strings.Lines(m.render()) {
+				if lipgloss.Width(line) <= width {
+					fitting = append(fitting, line)
+				}
+			}
+			for _, key := range keys {
+				if !strings.Contains(strings.Join(fitting, ""), key) {
+					t.Errorf("state %v, width %d: %q is cut:\n%s", state, width, key, m.render())
+				}
+			}
+		}
+	}
+}
+
 // Google names the key in the message for a suspended key.
 func TestGeminiErrorHidesTheAPIKey(t *testing.T) {
 	const key = "invented-key-0123456789"
