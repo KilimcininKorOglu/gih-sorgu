@@ -166,6 +166,33 @@ func TestLoadEnvFileAt(t *testing.T) {
 	}
 }
 
+// Windows Notepad can save a text file with a UTF-8 byte order mark.
+func TestFilesWithByteOrderMark(t *testing.T) {
+	isolate(t)
+	writeFile(t, ".env", "\ufeffGIH_TEST_BOM=from-file\r\n")
+	writeFile(t, "comment.txt", "\ufeff# comment\r\nexample.com\r\n")
+	writeFile(t, "sites.txt", "\ufeffexample.com\r\n\r\n# comment\r\n  example.org  \r\n")
+	t.Setenv("GIH_TEST_BOM", "")
+
+	captureOutput(t, func() {
+		if err := loadEnvFileAt(".env"); err != nil {
+			t.Errorf("loadEnvFileAt: %v", err)
+		}
+	})
+	if got := os.Getenv("GIH_TEST_BOM"); got != "from-file" {
+		t.Errorf("GIH_TEST_BOM = %q, want from-file", got)
+	}
+	for file, want := range map[string]string{"comment.txt": "example.com", "sites.txt": "example.com,example.org"} {
+		domains, err := loadDomainsFromFile(file)
+		if err != nil {
+			t.Errorf("loadDomainsFromFile(%s): %v", file, err)
+		}
+		if got := strings.Join(domains, ","); got != want {
+			t.Errorf("domains of %s = %q, want %q", file, got, want)
+		}
+	}
+}
+
 func TestIsCaptchaError(t *testing.T) {
 	if !isCaptchaError(wrongCodeHTML) {
 		t.Fatalf("expected the wrong code page to be detected")

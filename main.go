@@ -1244,7 +1244,7 @@ func loadEnvFileAt(envPath string) (err error) {
 	lineNum := 0
 	for scanner.Scan() {
 		lineNum++
-		line := strings.TrimSpace(scanner.Text())
+		line := cleanLine(scanner.Text())
 
 		// Skip empty lines and comments
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -2188,6 +2188,12 @@ func parseArgs() *CLIArgs {
 	return args
 }
 
+// cleanLine removes the surrounding space of a text file line, and the UTF-8
+// byte order mark that Windows editors write before the first line.
+func cleanLine(line string) string {
+	return strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
+}
+
 // loadDomainsFromFile reads domains from a file
 func loadDomainsFromFile(filename string) (domains []string, err error) {
 	file, err := os.Open(filename) // #nosec G304 -- user-supplied domain list path is expected CLI input
@@ -2204,7 +2210,7 @@ func loadDomainsFromFile(filename string) (domains []string, err error) {
 
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		line := cleanLine(scanner.Text())
 		if line != "" && !strings.HasPrefix(line, "#") {
 			domains = append(domains, line)
 		}
