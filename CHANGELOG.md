@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.3] - 2026-12-28
+
+### Changed
+- Use `gemini-3.5-flash-lite` as the default Gemini model, because Google no longer offers `gemini-2.5-flash` to new API users. If your `.env` file sets `GEMINI_MODEL=gemini-2.5-flash`, change it there too
+- Raise the Go build floor to 1.26.12 to clear 18 standard-library CVEs that the code calls, and update `golang.org/x/text` to v0.45.0
+- Limit the decompressed size of GIH responses to 10 MB
+- Treat a negative `RATE_LIMIT_DELAY` as 0 instead of 500 ms
+- Split large functions into smaller ones, and fail `make lint` on cyclomatic complexity above 10
+- Align the README with the current behavior
+- Give only the release job write access in the release workflow, and fill the release body from the matching CHANGELOG section
+- Delete leftover build artifacts and caches on a daily schedule (CI)
+
+### Fixed
+- Support the redesigned query form of guvenlinet.org.tr; earlier versions fail every query with HTTP 404
+- Turn the delay between queries off with `RATE_LIMIT_DELAY=0`; it was treated as 500 ms
+- Keep the healthy history backup when `history.json` cannot be read or a write fails
+- Drop the result of a cancelled query after a new query starts (TUI)
+- Report read and close errors of HTTP responses, the domain list file, the `.env` file and standard input instead of ignoring them
+
 ## [1.1.2] - 2026-07-27
 
 ### Changed
