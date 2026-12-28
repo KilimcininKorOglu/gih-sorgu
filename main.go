@@ -810,14 +810,11 @@ func NewTUIModel(cfg *Config) TUIModel {
 
 // getVisibleHistoryCount returns how many history items to show
 func (m TUIModel) getVisibleHistoryCount() int {
-	// Calculate available lines for history (screen height - header - input - help - margins)
-	available := m.height - 10
-	available = max(available, 5)
-	available = min(available, 15)
-	if available > len(m.history) {
-		return len(m.history)
-	}
-	return available
+	// Lines of the input screen besides the queries and the help: title and
+	// subtitle 5, input 4, history header 2, both arrows 2, blank lines 2
+	const otherLines = 15
+	available := m.height - otherLines - lipgloss.Height(m.renderInputHelp())
+	return min(clamp(available, 1, 15), len(m.history))
 }
 
 // Init implements tea.Model

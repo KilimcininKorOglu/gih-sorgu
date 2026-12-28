@@ -3733,6 +3733,26 @@ func TestTUIHelpFitsTheWindow(t *testing.T) {
 	}
 }
 
+// The renderer cuts the lines below the window, which hold the newest queries
+// and the key help.
+func TestTUIHistoryLeavesRoomForTheHelp(t *testing.T) {
+	var domains []string
+	for i := range 30 {
+		domains = append(domains, fmt.Sprintf("d%d.example.com", i))
+	}
+	for _, size := range []tea.WindowSizeMsg{{Width: 90, Height: 24}, {Width: 90, Height: 20}, {Width: 40, Height: 24}, {Width: 90, Height: 60}} {
+		m, _ := press(t, newTestModel(domains...), size)
+		if screen := m.render(); lipgloss.Height(screen) > size.Height || !strings.Contains(screen, "d29.example.com") {
+			t.Errorf("%dx%d: screen has %d lines:\n%s", size.Width, size.Height, lipgloss.Height(screen), screen)
+		}
+		// Both arrows are visible in the middle of the list
+		m, _ = press(t, m, keyMsg(tea.KeyUp), keyMsg(tea.KeyUp))
+		if screen := m.render(); lipgloss.Height(screen) > size.Height {
+			t.Errorf("%dx%d after scrolling: screen has %d lines:\n%s", size.Width, size.Height, lipgloss.Height(screen), screen)
+		}
+	}
+}
+
 // Google names the key in the message for a suspended key.
 func TestGeminiErrorHidesTheAPIKey(t *testing.T) {
 	const key = "invented-key-0123456789"
@@ -3955,6 +3975,7 @@ func TestTUIViewShowsHistoryWindow(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("offset %d", tt.offset), func(t *testing.T) {
 			m := newTestModel(domains...)
+			m.height = 30 // 14 queries and the 16 other lines
 			m.historyOffset = tt.offset
 			view := m.render()
 			for _, i := range []int{tt.first, tt.last} {
