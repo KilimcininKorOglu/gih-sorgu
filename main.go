@@ -104,6 +104,7 @@ const (
 	SessionTTL        = 5 * time.Minute
 	MaxGeminiBodySize = 1 * 1024 * 1024
 	MaxCaptchaSize    = 500 * 1024
+	MaxStateFileSize  = 100 * 1024 * 1024 // a checkpoint grows with the domain list
 
 	MaxRetryDelay = 30 * time.Second
 
@@ -452,10 +453,32 @@ func mergeHistory(items []HistoryItem) []HistoryItem {
 	return merged
 }
 
+// readStateFile reads a history or checkpoint file. The file can come from
+// somebody else, so it accepts only a regular file up to MaxStateFileSize.
+func readStateFile(filename string) (data []byte, err error) {
+	info, err := os.Stat(filename)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s normal bir dosya değil", filename)
+	}
+	file, err := os.Open(filename) // #nosec G304 -- user-supplied checkpoint path is expected CLI input
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+	data, err = io.ReadAll(io.LimitReader(file, MaxStateFileSize+1))
+	if err == nil && len(data) > MaxStateFileSize {
+		return nil, fmt.Errorf("%s çok büyük (en fazla %d MB)", filename, MaxStateFileSize>>20)
+	}
+	return data, err
+}
+
 // readHistoryFile reads and decodes a history file. It also returns the raw
 // content.
 func readHistoryFile(filename string) (hf HistoryFile, data []byte, err error) {
-	data, err = os.ReadFile(filename) // #nosec G304 -- callers pass constant history file names
+	data, err = readStateFile(filename)
 	if err != nil {
 		return hf, nil, err
 	}
@@ -545,7 +568,7 @@ func writeFileAtomic(filename string, data []byte) (err error) {
 
 // loadBatchProgress reads the checkpoint file for batch resume
 func loadBatchProgress(filename string) (*BatchProgress, error) {
-	data, err := os.ReadFile(filename) // #nosec G304 -- user-supplied checkpoint path is expected CLI input
+	data, err := readStateFile(filename)
 	if err != nil {
 		return nil, err
 	}

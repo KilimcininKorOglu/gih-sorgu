@@ -3607,6 +3607,37 @@ func TestHistoryFileIsPrivateAndKeepsTheDuration(t *testing.T) {
 	}
 }
 
+// The state files lie in the current directory, so somebody else can have
+// prepared them. An endless one must not fill the memory.
+func TestStateFilesAreReadOnlyUpToALimit(t *testing.T) {
+	isolate(t)
+	readers := map[string]func(name string) error{
+		"history":    func(name string) error { _, _, err := readHistoryFile(name); return err },
+		"checkpoint": func(name string) error { _, err := loadBatchProgress(name); return err },
+	}
+	const large = "large.json"
+	if err := os.WriteFile(large, append([]byte("{}"), bytes.Repeat([]byte(" "), 100<<20)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Stop here on a failure, because the next part would take all memory
+	for name, read := range readers {
+		if err := read(large); err == nil {
+			t.Fatalf("%s: a file above 100 MB was read, want an error", name)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return // no endless device file
+	}
+	if err := os.Symlink("/dev/zero", "endless.json"); err != nil {
+		t.Fatal(err)
+	}
+	for name, read := range readers {
+		if err := read("endless.json"); err == nil || !strings.Contains(err.Error(), "normal bir dosya değil") {
+			t.Errorf("%s: error = %v, want a refusal of the device", name, err)
+		}
+	}
+}
+
 // serverTransport sends every request to a local plain HTTP server.
 type serverTransport struct{ host string }
 
