@@ -26,6 +26,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func TestIsValidDomain(t *testing.T) {
@@ -2758,6 +2759,41 @@ func TestTUIViewPerState(t *testing.T) {
 				t.Fatalf("view does not contain %q:\n%s", tt.want, view)
 			}
 		})
+	}
+}
+
+// The terminal renderer cuts every line that is wider than the window.
+func TestTUIWrapsLongTexts(t *testing.T) {
+	const longText = "You exceeded your current quota, please check your plan and billing details. " +
+		"https://example.com/a-path-without-any-space-that-is-longer-than-the-window-of-the-terminal/end"
+	setups := map[string]func(m *TUIModel){
+		"error": func(m *TUIModel) { m.state, m.errorMsg = stateError, longText },
+		"result": func(m *TUIModel) {
+			text := longText
+			m.state, m.result = stateResult, &QueryResult{Domain: "example.com", Parsed: true, Mesaj: &text}
+		},
+		"notice": func(m *TUIModel) {
+			m.state, m.result, m.notice = stateResult, &QueryResult{Domain: "example.com", Parsed: true}, longText
+		},
+	}
+	plain := func(s string) string { return strings.Join(strings.Fields(strings.ReplaceAll(s, "│", " ")), "") }
+
+	for name, setup := range setups {
+		for _, width := range []int{40, 80} {
+			t.Run(fmt.Sprintf("%s in %d columns", name, width), func(t *testing.T) {
+				m := newTestModel()
+				setup(&m)
+				m, _ = press(t, m, tea.WindowSizeMsg{Width: width, Height: 40})
+				view := m.View()
+				if !strings.Contains(plain(view), plain(longText)) {
+					t.Errorf("view does not hold the whole text:\n%s", view)
+				}
+				text, _, _ := strings.Cut(view, " enter/esc:")
+				if got := lipgloss.Width(text); got > width {
+					t.Errorf("widest line = %d columns, want at most %d:\n%s", got, width, view)
+				}
+			})
+		}
 	}
 }
 

@@ -671,6 +671,7 @@ type TUIModel struct {
 	history       []HistoryItem
 	historyOffset int // Scroll offset for history view
 	tabIndex      int // Current tab cycle index (-1 = not cycling)
+	width         int // 0 until the terminal reports its size
 	height        int
 	quitting      bool
 }
@@ -737,7 +738,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m = next
 
 	case tea.WindowSizeMsg:
-		m.height = msg.Height
+		m.width, m.height = msg.Width, msg.Height
 
 	case QueryMsg:
 		return m.handleQueryMsg(msg), nil
@@ -977,8 +978,8 @@ func (m TUIModel) View() string {
 		s.WriteString(" enter/esc: yeni sorgu • ctrl+c: çıkış")
 
 	case stateError:
-		s.WriteString(" ")
-		s.WriteString(errorMsgStyle.Render(fmt.Sprintf("❌ Hata: %s", m.errorMsg)))
+		text := wrapText(fmt.Sprintf("❌ Hata: %s", m.errorMsg), m.width-1)
+		s.WriteString(errorMsgStyle.MarginLeft(1).Render(text))
 		s.WriteString("\n\n")
 		s.WriteString(m.renderNotice())
 		s.WriteString(" enter/esc: yeni sorgu • ctrl+c: çıkış")
@@ -988,12 +989,23 @@ func (m TUIModel) View() string {
 	return s.String()
 }
 
+// wrapText continues a text on the next line where it is wider than width,
+// because the terminal renderer cuts wider lines. Without a known width it
+// returns the text unchanged.
+func wrapText(text string, width int) string {
+	if width <= 0 || lipgloss.Width(text) <= width {
+		return text
+	}
+	return lipgloss.NewStyle().Width(width).Render(text)
+}
+
 // renderNotice shows the notice in its own line.
 func (m TUIModel) renderNotice() string {
 	if m.notice == "" {
 		return ""
 	}
-	return fmt.Sprintf(" ⚠️ %s\n", strings.ReplaceAll(m.notice, "\n", "; "))
+	text := wrapText("⚠️ "+strings.ReplaceAll(m.notice, "\n", "; "), m.width-1)
+	return lipgloss.NewStyle().MarginLeft(1).Render(text) + "\n"
 }
 
 // renderHistory renders the visible window of the query history
@@ -1085,7 +1097,7 @@ func (m TUIModel) renderResult() string {
 		fmt.Fprintf(&content, "\n💬 Mesaj: %s", *m.result.Mesaj)
 	}
 
-	return resultBoxStyle.Render(content.String())
+	return resultBoxStyle.Render(wrapText(content.String(), m.width-resultBoxStyle.GetHorizontalFrameSize()))
 }
 
 // profileText returns the icon and the text of a profile status.
