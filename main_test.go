@@ -1954,6 +1954,22 @@ func TestAttemptMessagesNameTheDomain(t *testing.T) {
 	}
 }
 
+func TestResumeMessageCountsDomainsOfTheRun(t *testing.T) {
+	isolate(t)
+	useFakeSite(t, newFakeSite())
+	old := &BatchProgress{}
+	for _, domain := range []string{"a.example.com", "b.example.com", "c.example.com"} {
+		old.add(&QueryResult{Domain: domain, Parsed: true})
+	}
+	if err := saveBatchProgress("gih-sorgu-progress.json", old); err != nil {
+		t.Fatal(err)
+	}
+	_, _, stderr := runCLI(t, "--resume", "A.example.com", "d.example.com", "e.example.com")
+	if want := "Resume: 1/3 domain önceden tamamlanmış, 2 kaldı"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+	}
+}
+
 func TestBatchKeepsDomainsOfParallelBatch(t *testing.T) {
 	const progressFile = "gih-sorgu-progress.json"
 	for name, options := range map[string][]string{"resume": {"--json", "--resume"}, "new batch": {"--json"}} {
