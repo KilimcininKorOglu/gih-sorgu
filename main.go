@@ -728,8 +728,7 @@ func (m TUIModel) queryDomain(domain string) tea.Cmd {
 				}
 				if retry < MaxRetries-1 {
 					delay := RetryDelay
-					var rae *RetryAfterError
-					if errors.As(err, &rae) {
+					if rae, ok := errors.AsType[*RetryAfterError](err); ok {
 						delay = rae.RetryAfter
 					}
 					time.Sleep(delay)
@@ -2272,8 +2271,7 @@ func run() int {
 				}
 				if retry < MaxRetries-1 {
 					delay := RetryDelay
-					var rae *RetryAfterError
-					if errors.As(err, &rae) {
+					if rae, ok := errors.AsType[*RetryAfterError](err); ok {
 						delay = rae.RetryAfter
 					}
 					log("🔄 Yeniden deneniyor (%d/%d)...\n", retry+1, MaxRetries)
