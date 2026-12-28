@@ -2438,6 +2438,31 @@ func retryInfoBody(delay string) func(t *testing.T) string {
 		`{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":` + delay + `}]}}`)
 }
 
+// Google asks clients to repeat a request only after 408, 429 and 5xx.
+func TestGeminiClientErrorsArePermanent(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	site.geminiBody = `{"error":{"message":"model not found","status":"NOT_FOUND"}}`
+	useFakeSite(t, site)
+	for status, want := range map[int]bool{400: true, 402: true, 404: true, 408: false, 429: false, 500: false, 503: false} {
+		site.geminiStatus = status
+		_, err := solveCaptchaWithGemini(t.Context(), []byte(fakePNG), testConfig())
+		if err == nil || isPermanentError(err) != want {
+			t.Errorf("HTTP %d: error = %v, want permanent %v", status, err, want)
+		}
+		if code := classifyError(err); code != ErrorCodeAPIError {
+			t.Errorf("HTTP %d: error code = %s, want %s", status, code, ErrorCodeAPIError)
+		}
+	}
+
+	site.geminiStatus, site.geminiCalls = http.StatusNotFound, 0
+	code, stdout, _ := runCLI(t, "--json", "example.com")
+	if code != ExitAPIError || site.geminiCalls != 1 {
+		t.Errorf("exit code = %d after %d Gemini calls, want %d after 1", code, site.geminiCalls, ExitAPIError)
+	}
+	assertJSONErrors(t, stdout, ErrorCodeAPIError)
+}
+
 // Google asks clients to wait as long as a quota error says, and to back off
 // exponentially after other transient errors.
 func TestDelayAfterGeminiFailure(t *testing.T) {

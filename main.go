@@ -256,8 +256,12 @@ type GeminiStageError struct{ Inner error }
 func (e *GeminiStageError) Error() string { return e.Inner.Error() }
 func (e *GeminiStageError) Unwrap() error { return e.Inner }
 
-// errGeminiAuth marks a Gemini error that another attempt cannot fix.
-var errGeminiAuth = errors.New("Gemini API yetkilendirme hatası") //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
+// Gemini errors that another attempt cannot fix: a refused API key, and every
+// other client error, such as an unknown model.
+var (
+	errGeminiAuth    = errors.New("Gemini API yetkilendirme hatası") //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
+	errGeminiRequest = errors.New("Gemini API hatası")               //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
+)
 
 // RetryAfterError wraps an error with a server-indicated retry delay.
 type RetryAfterError struct {
@@ -599,7 +603,7 @@ func calculateRetryDelay(retry int) time.Duration {
 
 // isPermanentError reports whether another attempt cannot fix the error.
 func isPermanentError(err error) bool {
-	return errors.Is(err, errGeminiAuth)
+	return errors.Is(err, errGeminiAuth) || errors.Is(err, errGeminiRequest)
 }
 
 // isGeminiError reports whether the CAPTCHA solving stage failed.
@@ -2146,6 +2150,9 @@ func geminiStatusError(resp *http.Response, body []byte) error {
 	case 401, 403:
 		return fmt.Errorf("%w: %s", errGeminiAuth, detail)
 	default:
+		if resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout {
+			return fmt.Errorf("%w: %s", errGeminiRequest, detail)
+		}
 		return fmt.Errorf("Gemini API hatası: %s", detail) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
 	}
 }
@@ -2398,8 +2405,8 @@ func classifyError(err error) string {
 		return ""
 	}
 
-	// Gemini API auth failures (permanent, non-retryable)
-	if isPermanentError(err) {
+	// Gemini API auth failures
+	if errors.Is(err, errGeminiAuth) {
 		return ErrorCodeAPIAuthError
 	}
 
