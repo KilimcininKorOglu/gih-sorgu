@@ -1742,6 +1742,20 @@ func TestInterruptedBatchCountsOnlyReadableResults(t *testing.T) {
 	}
 }
 
+// The seconds are always below 60, also after they are rounded.
+func TestFormatDurationNearAFullMinute(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		59994 * time.Millisecond:  "59.99s",
+		59996 * time.Millisecond:  "1m 0.0s",
+		119940 * time.Millisecond: "1m 59.9s",
+		119960 * time.Millisecond: "2m 0.0s",
+	} {
+		if got := formatDuration(d); got != want {
+			t.Errorf("formatDuration(%s) = %q, want %q", d, got, want)
+		}
+	}
+}
+
 func TestCheckpointWarningsGoToStderr(t *testing.T) {
 	const progressFile = "gih-sorgu-progress.json"
 	isolate(t)

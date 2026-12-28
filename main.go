@@ -1459,12 +1459,12 @@ func formatDuration(d time.Duration) string {
 	if d < time.Second {
 		return fmt.Sprintf("%dms", d.Milliseconds())
 	}
-	if d < time.Minute {
-		return fmt.Sprintf("%.2fs", d.Seconds())
+	// Round before the split, so 59.996 seconds become a full minute
+	if rounded := d.Round(10 * time.Millisecond); rounded < time.Minute {
+		return fmt.Sprintf("%.2fs", rounded.Seconds())
 	}
-	mins := int(d.Minutes())
-	secs := d.Seconds() - float64(mins*60)
-	return fmt.Sprintf("%dm %.1fs", mins, secs)
+	d = d.Round(100 * time.Millisecond)
+	return fmt.Sprintf("%dm %.1fs", d/time.Minute, (d % time.Minute).Seconds())
 }
 
 // ============================================================================
