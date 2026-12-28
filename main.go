@@ -1447,21 +1447,38 @@ func setDefaultHeaders(req *http.Request, cfg *Config) {
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 }
 
-// decompressResponse decompresses response body based on encoding
-func decompressResponse(body io.ReadCloser, encoding string) ([]byte, error) {
-	defer func() { _ = body.Close() }()
+// joinNew joins errs to err and skips an error that err already holds, such as
+// a read error that Close returns again.
+func joinNew(err error, errs ...error) error {
+	for _, e := range errs {
+		if e != nil && !errors.Is(err, e) {
+			err = errors.Join(err, e)
+		}
+	}
+	return err
+}
 
+// drainAndClose reads the rest of body so the connection can be reused, closes
+// it and returns err joined with the errors of both steps.
+func drainAndClose(body io.ReadCloser, err error) error {
+	_, drainErr := io.Copy(io.Discard, body)
+	return joinNew(err, drainErr, body.Close())
+}
+
+// decompressResponse reads body and decompresses it based on encoding. The
+// caller closes body.
+func decompressResponse(body io.Reader, encoding string) (data []byte, err error) {
 	switch strings.ToLower(encoding) {
 	case "gzip":
 		reader, err := gzip.NewReader(io.LimitReader(body, MaxHTMLBodySize))
 		if err != nil {
 			return nil, err
 		}
-		defer func() { _ = reader.Close() }()
+		defer func() { err = joinNew(err, reader.Close()) }()
 		return io.ReadAll(reader)
 	case "deflate":
 		reader := flate.NewReader(io.LimitReader(body, MaxHTMLBodySize))
-		defer func() { _ = reader.Close() }()
+		defer func() { err = joinNew(err, reader.Close()) }()
 		return io.ReadAll(reader)
 	default:
 		return io.ReadAll(io.LimitReader(body, MaxHTMLBodySize))
@@ -1473,7 +1490,7 @@ func decompressResponse(body io.ReadCloser, encoding string) ([]byte, error) {
 // ============================================================================
 
 // getSessionCookies gets session cookies from main page
-func getSessionCookies(cfg *Config) (map[string]*http.Cookie, error) {
+func getSessionCookies(cfg *Config) (cookies map[string]*http.Cookie, err error) {
 	logln("🔗 Session başlatılıyor...")
 
 	req, err := http.NewRequest("GET", BaseURL+RefererPath, nil)
@@ -1486,16 +1503,13 @@ func getSessionCookies(cfg *Config) (map[string]*http.Cookie, error) {
 	if err != nil {
 		return nil, fmt.Errorf("oturum isteği başarısız: %s", translateNetworkError(err))
 	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-	}()
+	defer func() { err = drainAndClose(resp.Body, err) }()
 
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("oturum başarısız: HTTP %d", resp.StatusCode)
 	}
 
-	cookies := parseCookies(resp.Cookies())
+	cookies = parseCookies(resp.Cookies())
 	log("✅ Session alındı: %d cookie\n", len(cookies))
 
 	return cookies, nil
@@ -1523,10 +1537,7 @@ func getCaptcha(cfg *Config, existingSession *SessionCache) (result *CaptchaResu
 	if err != nil {
 		return nil, fmt.Errorf("CAPTCHA indirme başarısız: %s", translateNetworkError(err))
 	}
-	defer func() {
-		_, drainErr := io.Copy(io.Discard, resp.Body)
-		err = errors.Join(err, drainErr, resp.Body.Close())
-	}()
+	defer func() { err = drainAndClose(resp.Body, err) }()
 
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("CAPTCHA indirme başarısız: HTTP %d", resp.StatusCode)
@@ -1761,7 +1772,7 @@ func cleanCaptchaCode(text string) (string, error) {
 // ============================================================================
 
 // sorgulaSite queries a domain on GIH
-func sorgulaSite(domain, captchaCode string, cookies map[string]*http.Cookie, cfg *Config) (string, error) {
+func sorgulaSite(domain, captchaCode string, cookies map[string]*http.Cookie, cfg *Config) (html string, err error) {
 	log("\n🔍 Sorgulanıyor: %s\n", domain)
 
 	// Build form data
@@ -1787,10 +1798,7 @@ func sorgulaSite(domain, captchaCode string, cookies map[string]*http.Cookie, cf
 	if err != nil {
 		return "", fmt.Errorf("sorgu başarısız: %s", translateNetworkError(err))
 	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-	}()
+	defer func() { err = drainAndClose(resp.Body, err) }()
 
 	if resp.StatusCode != 200 {
 		return "", fmt.Errorf("sorgu başarısız: HTTP %d", resp.StatusCode)
@@ -2060,7 +2068,7 @@ func parseArgs() *CLIArgs {
 }
 
 // loadDomainsFromFile reads domains from a file
-func loadDomainsFromFile(filename string) ([]string, error) {
+func loadDomainsFromFile(filename string) (domains []string, err error) {
 	file, err := os.Open(filename) // #nosec G304 -- user-supplied domain list path is expected CLI input
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -2071,9 +2079,8 @@ func loadDomainsFromFile(filename string) ([]string, error) {
 		}
 		return nil, fmt.Errorf("dosya açılamadı %s: %w", filename, err)
 	}
-	defer func() { _ = file.Close() }()
+	defer func() { err = errors.Join(err, file.Close()) }()
 
-	var domains []string
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())

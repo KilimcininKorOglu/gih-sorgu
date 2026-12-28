@@ -637,7 +637,7 @@ type fakeSite struct {
 	geminiHeader  http.Header
 	geminiBody    string
 	geminiReadErr error
-	closeErr      error // returned when a CAPTCHA or Gemini body is closed
+	closeErr      error // returned when a response body is closed
 	queryHTML     func(domain string, call int) string
 
 	sessionCalls   int
@@ -662,6 +662,15 @@ func newFakeSite() *fakeSite {
 func (f *fakeSite) RoundTrip(req *http.Request) (*http.Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	resp, err := f.respond(req)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = &fakeBody{Reader: resp.Body, closeErr: f.closeErr}
+	return resp, nil
+}
+
+func (f *fakeSite) respond(req *http.Request) (*http.Response, error) {
 	if req.URL.Host == "generativelanguage.googleapis.com" {
 		return f.gemini(req)
 	}
@@ -673,9 +682,7 @@ func (f *fakeSite) RoundTrip(req *http.Request) (*http.Response, error) {
 	case CaptchaPath:
 		f.captchaCookies = append(f.captchaCookies, req.Header.Get("Cookie"))
 		header := http.Header{"Set-Cookie": {"captcha=c1; Path=/"}}
-		resp := fakeResponse(req, f.captchaStatus, header, f.captchaBody)
-		resp.Body = &closeErrBody{Reader: resp.Body, err: f.closeErr}
-		return resp, nil
+		return fakeResponse(req, f.captchaStatus, header, f.captchaBody), nil
 	case SorguPath:
 		return f.query(req)
 	}
@@ -693,17 +700,28 @@ func (f *fakeSite) gemini(req *http.Request) (*http.Response, error) {
 	if f.geminiReadErr != nil {
 		resp.Body = io.NopCloser(&failingReader{r: strings.NewReader(f.geminiBody), err: f.geminiReadErr})
 	}
-	resp.Body = &closeErrBody{Reader: resp.Body, err: f.closeErr}
 	return resp, nil
 }
 
-// closeErrBody is a response body whose Close returns err.
-type closeErrBody struct {
+// fakeBody is a response body whose Close returns closeErr. Like a net/http
+// body, it cannot be read after Close.
+type fakeBody struct {
 	io.Reader
-	err error
+	closeErr error
+	closed   bool
 }
 
-func (b *closeErrBody) Close() error { return b.err }
+func (b *fakeBody) Read(p []byte) (int, error) {
+	if b.closed {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	return b.Reader.Read(p)
+}
+
+func (b *fakeBody) Close() error {
+	b.closed = true
+	return b.closeErr
+}
 
 // failingReader returns all data of r, then err in place of io.EOF, like a
 // connection that drops after the last byte.
@@ -1363,8 +1381,15 @@ func TestResponseBodyCloseErrorsAreReported(t *testing.T) {
 	site := newFakeSite()
 	site.closeErr = errors.New("close failed")
 	useFakeSite(t, site)
-	if _, err := getCaptcha(testConfig(), nil); !errors.Is(err, site.closeErr) {
+	if _, err := getSessionCookies(testConfig()); !errors.Is(err, site.closeErr) {
+		t.Errorf("getSessionCookies error = %v, want %v", err, site.closeErr)
+	}
+	session := &SessionCache{LastUpdate: time.Now()}
+	if _, err := getCaptcha(testConfig(), session); !errors.Is(err, site.closeErr) {
 		t.Errorf("getCaptcha error = %v, want %v", err, site.closeErr)
+	}
+	if _, err := sorgulaSite("example.com", "abcd", nil, testConfig()); !errors.Is(err, site.closeErr) {
+		t.Errorf("sorgulaSite error = %v, want %v", err, site.closeErr)
 	}
 	if _, err := solveCaptchaWithGemini([]byte{0xFF, 0xD8}, testConfig()); !errors.Is(err, site.closeErr) {
 		t.Errorf("solveCaptchaWithGemini error = %v, want %v", err, site.closeErr)
