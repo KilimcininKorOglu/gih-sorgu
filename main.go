@@ -42,9 +42,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/net/idna"
 )
@@ -698,9 +698,13 @@ func NewTUIModel(cfg *Config) TUIModel {
 	ti.Placeholder = "örn: discord.com"
 	ti.Focus()
 	ti.CharLimit = 253
-	ti.Width = 40
-	ti.PromptStyle = lipgloss.NewStyle().Foreground(secondaryColor)
-	ti.TextStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF"))
+	ti.SetWidth(40)
+	styles := ti.Styles()
+	for _, state := range []*textinput.StyleState{&styles.Focused, &styles.Blurred} {
+		state.Prompt = lipgloss.NewStyle().Foreground(secondaryColor)
+		state.Text = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF"))
+	}
+	ti.SetStyles(styles)
 
 	// Load existing history
 	history := loadHistory()
@@ -736,12 +740,16 @@ func (m TUIModel) Init() tea.Cmd {
 // Update implements tea.Model
 func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		next, cmd, handled := m.handleKey(msg.String())
 		if handled {
 			return next, cmd
 		}
 		m = next
+
+	case tea.PasteMsg:
+		// Pasted text ends the tab cycle like a typed key
+		m.tabIndex = -1
 
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -945,7 +953,16 @@ func (m TUIModel) attemptQuery(ctx context.Context, domain string, retry int) (s
 }
 
 // View implements tea.Model
-func (m TUIModel) View() string {
+func (m TUIModel) View() tea.View {
+	view := tea.NewView(m.render())
+	view.AltScreen = true
+	return view
+}
+
+// render returns the text of the current screen. It holds no emoji that joins
+// several characters, because terminals disagree about the width of those and
+// the renderer then cuts the line.
+func (m TUIModel) render() string {
 	if m.quitting {
 		return "\n  👋 Görüşürüz!\n\n"
 	}
@@ -1085,7 +1102,7 @@ func (m TUIModel) renderResult() string {
 		content.WriteString(blockedStyle.Render("🚫 Durum: ENGELLİ"))
 		content.WriteString("\n\n")
 
-		fmt.Fprintf(&content, "👨‍👩‍👧 Aile Profili: %s\n", profileText(m.result.AileProfili))
+		fmt.Fprintf(&content, "👪 Aile Profili: %s\n", profileText(m.result.AileProfili))
 		fmt.Fprintf(&content, "👶 Çocuk Profili: %s\n", childProfileText(m.result))
 
 		if m.result.EngelTarihi != nil {
@@ -1095,7 +1112,7 @@ func (m TUIModel) renderResult() string {
 		content.WriteString(accessibleStyle.Render("✅ Durum: ERİŞİLEBİLİR"))
 		content.WriteString("\n\n")
 
-		content.WriteString("👨‍👩‍👧 Aile Profili: ✅ Erişilebilir\n")
+		content.WriteString("👪 Aile Profili: ✅ Erişilebilir\n")
 		content.WriteString("👶 Çocuk Profili: ✅ Erişilebilir\n")
 	}
 
@@ -1159,7 +1176,7 @@ func formatTimeAgo(t time.Time) string {
 func runTUI(cfg *Config, opts ...tea.ProgramOption) error {
 	model := NewTUIModel(cfg)
 	logsDisabled.Store(true)
-	p := tea.NewProgram(model, append(opts, tea.WithAltScreen())...)
+	p := tea.NewProgram(model, opts...)
 
 	_, err := p.Run()
 	return err
@@ -2315,7 +2332,7 @@ func printResult(result *QueryResult, duration time.Duration) {
 		fmt.Println("🚫 Durum: ENGELLİ")
 		fmt.Println(strings.Repeat("─", 60))
 
-		fmt.Printf("👨‍👩‍👧 Aile Profili: %s\n", profileText(result.AileProfili))
+		fmt.Printf("👪 Aile Profili: %s\n", profileText(result.AileProfili))
 		fmt.Printf("👶 Çocuk Profili: %s\n", childProfileText(result))
 
 		if result.EngelTarihi != nil {
@@ -2324,7 +2341,7 @@ func printResult(result *QueryResult, duration time.Duration) {
 	} else {
 		fmt.Println("✅ Durum: ERİŞİLEBİLİR")
 		fmt.Println(strings.Repeat("─", 60))
-		fmt.Println("👨‍👩‍👧 Aile Profili: ✅ Erişilebilir")
+		fmt.Println("👪 Aile Profili: ✅ Erişilebilir")
 		fmt.Println("👶 Çocuk Profili: ✅ Erişilebilir")
 	}
 

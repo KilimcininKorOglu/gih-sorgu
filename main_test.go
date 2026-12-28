@@ -25,9 +25,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 func TestIsValidDomain(t *testing.T) {
@@ -1939,7 +1939,7 @@ func TestRunShowsUnreviewedDomains(t *testing.T) {
 			_, stdout, _ = runCLI(t, "example.com")
 			m := newTestModel()
 			m.state, m.result = stateResult, parseHTML(tt.html, "example.com")
-			for name, output := range map[string]string{"text": stdout, "TUI": m.View()} {
+			for name, output := range map[string]string{"text": stdout, "TUI": m.render()} {
 				if got := strings.Contains(output, "Engelli (henüz incelenmemiş)"); got != tt.want {
 					t.Errorf("%s output names an unreviewed domain: %v, want %v\n%s", name, got, tt.want, output)
 				}
@@ -2545,7 +2545,7 @@ func TestTUIHistoryMarksEachOutcome(t *testing.T) {
 		{Domain: "open.example.com", Result: &QueryResult{Parsed: true}, Timestamp: time.Now()},
 		{Domain: "unknown.example.com", Result: &QueryResult{}, Timestamp: time.Now()},
 	}
-	view := m.View()
+	view := m.render()
 	for _, want := range []string{"❌ failed.", "🚫 blocked.", "✅ open.", "⚠️ unknown."} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view does not hold %q:\n%s", want, view)
@@ -2710,23 +2710,27 @@ func press(t *testing.T, m TUIModel, msgs ...tea.Msg) (TUIModel, tea.Cmd) {
 	return m, cmd
 }
 
-func keyMsg(k tea.KeyType) tea.KeyMsg { return tea.KeyMsg{Type: k} }
+func keyMsg(k rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: k} }
 
-func runeMsg(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
+// letterMsg is the key press of one letter without a modifier.
+func letterMsg(letter rune) tea.KeyPressMsg {
+	return tea.KeyPressMsg{Code: letter, Text: string(letter)}
+}
 
 func TestTUIEscAndCtrlC(t *testing.T) {
+	esc, ctrlC := keyMsg(tea.KeyEsc), tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
 	tests := []struct {
 		name     string
 		state    TUIState
-		key      tea.KeyType
+		key      tea.KeyPressMsg
 		wantQuit bool
 	}{
-		{"esc on input quits", stateInput, tea.KeyEsc, true},
-		{"ctrl+c on input quits", stateInput, tea.KeyCtrlC, true},
-		{"ctrl+c while querying quits", stateQuerying, tea.KeyCtrlC, true},
-		{"esc while querying cancels", stateQuerying, tea.KeyEsc, false},
-		{"esc on result returns", stateResult, tea.KeyEsc, false},
-		{"esc on error returns", stateError, tea.KeyEsc, false},
+		{"esc on input quits", stateInput, esc, true},
+		{"ctrl+c on input quits", stateInput, ctrlC, true},
+		{"ctrl+c while querying quits", stateQuerying, ctrlC, true},
+		{"esc while querying cancels", stateQuerying, esc, false},
+		{"esc on result returns", stateResult, esc, false},
+		{"esc on error returns", stateError, esc, false},
 	}
 
 	for _, tt := range tests {
@@ -2734,7 +2738,7 @@ func TestTUIEscAndCtrlC(t *testing.T) {
 			m := newTestModel()
 			m.state, m.currentQuery = tt.state, "example.com"
 			m.textInput.SetValue("example.com")
-			got, cmd := press(t, m, keyMsg(tt.key))
+			got, cmd := press(t, m, tt.key)
 			if got.quitting != tt.wantQuit || cmd == nil {
 				t.Fatalf("quitting = %v, cmd nil = %v; want quitting %v and a command", got.quitting, cmd == nil, tt.wantQuit)
 			}
@@ -2785,9 +2789,44 @@ func TestTUITabCyclesHistoryNewestFirst(t *testing.T) {
 			t.Fatalf("tab %d selected %q, want %q", i+1, got, want)
 		}
 	}
-	m, _ = press(t, m, runeMsg("x"), keyMsg(tea.KeyTab))
+	m, _ = press(t, m, letterMsg('x'), keyMsg(tea.KeyTab))
 	if got := m.textInput.Value(); got != "c.example.com" {
 		t.Fatalf("tab after another key selected %q, want the newest item again", got)
+	}
+}
+
+func TestTUIPasteFillsInputAndEndsTabCycle(t *testing.T) {
+	m := newTestModel("a.example.com", "b.example.com")
+	m, _ = press(t, m, tea.PasteMsg{Content: "https://example.com/"})
+	if got := m.textInput.Value(); got != "https://example.com/" {
+		t.Fatalf("input after a paste = %q, want the pasted address", got)
+	}
+	m, _ = press(t, m, keyMsg(tea.KeyTab), tea.PasteMsg{Content: "x"}, keyMsg(tea.KeyTab))
+	if got := m.textInput.Value(); got != "b.example.com" {
+		t.Fatalf("tab after a paste selected %q, want the newest item again", got)
+	}
+}
+
+func TestTUIUsesTheAlternateScreen(t *testing.T) {
+	m := newTestModel()
+	if !m.View().AltScreen {
+		t.Error("the view draws over the normal screen, want the alternate one")
+	}
+	m.quitting = true
+	if !m.View().AltScreen {
+		t.Error("the last view leaves text on the normal screen")
+	}
+}
+
+// Terminals disagree about the width of an emoji that joins several characters,
+// and the renderer then cuts the line.
+func TestTUIResultHasNoJoinedEmoji(t *testing.T) {
+	for _, blocked := range []bool{true, false} {
+		m := newTestModel()
+		m.state, m.result = stateResult, &QueryResult{Domain: "example.com", Parsed: true, EngelliMi: blocked}
+		if strings.Contains(m.render(), "\u200d") {
+			t.Errorf("result with blocked = %v holds a joined emoji:\n%s", blocked, m.render())
+		}
 	}
 }
 
@@ -2828,8 +2867,8 @@ func TestTUITypingDoesNotScrollHistory(t *testing.T) {
 	}
 	m := newTestModel(domains...)
 	m.historyOffset = 5
-	for _, letter := range []string{"k", "k", "j"} {
-		m, _ = press(t, m, runeMsg(letter))
+	for _, letter := range "kkj" {
+		m, _ = press(t, m, letterMsg(letter))
 	}
 	if m.textInput.Value() != "kkj" || m.historyOffset != 5 {
 		t.Fatalf("input = %q, offset = %d; want kkj and an unmoved history", m.textInput.Value(), m.historyOffset)
@@ -2962,8 +3001,8 @@ func TestTUIShowsHistorySaveError(t *testing.T) {
 	_, stderr := captureOutput(t, func() {
 		got, _ = press(t, m, QueryMsg{Domain: "example.com", Result: &QueryResult{Domain: "example.com", Parsed: true}})
 	})
-	if !strings.Contains(got.View(), "geçmiş kaydedilemedi") {
-		t.Errorf("view = %q, want the save error", got.View())
+	if !strings.Contains(got.render(), "geçmiş kaydedilemedi") {
+		t.Errorf("view = %q, want the save error", got.render())
 	}
 	if stderr != "" {
 		t.Errorf("stderr = %q, want nothing beside the screen", stderr)
@@ -2988,7 +3027,7 @@ func TestTUIViewShowsHistoryWindow(t *testing.T) {
 		t.Run(fmt.Sprintf("offset %d", tt.offset), func(t *testing.T) {
 			m := newTestModel(domains...)
 			m.historyOffset = tt.offset
-			view := m.View()
+			view := m.render()
 			for _, i := range []int{tt.first, tt.last} {
 				if !strings.Contains(view, domains[i]) {
 					t.Fatalf("view does not show %s:\n%s", domains[i], view)
@@ -3020,12 +3059,15 @@ func TestTUIViewPerState(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := newTestModel()
 			tt.setup(&m)
-			if view := m.View(); !strings.Contains(view, tt.want) {
+			if view := m.render(); !strings.Contains(view, tt.want) {
 				t.Fatalf("view does not contain %q:\n%s", tt.want, view)
 			}
 		})
 	}
 }
+
+// colorCode matches the escape sequences of the styles.
+var colorCode = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 // The terminal renderer cuts every line that is wider than the window.
 func TestTUIWrapsLongTexts(t *testing.T) {
@@ -3041,7 +3083,10 @@ func TestTUIWrapsLongTexts(t *testing.T) {
 			m.state, m.result, m.notice = stateResult, &QueryResult{Domain: "example.com", Parsed: true}, longText
 		},
 	}
-	plain := func(s string) string { return strings.Join(strings.Fields(strings.ReplaceAll(s, "│", " ")), "") }
+	plain := func(s string) string {
+		s = colorCode.ReplaceAllString(s, "")
+		return strings.Join(strings.Fields(strings.ReplaceAll(s, "│", " ")), "")
+	}
 
 	for name, setup := range setups {
 		for _, width := range []int{40, 80} {
@@ -3049,7 +3094,7 @@ func TestTUIWrapsLongTexts(t *testing.T) {
 				m := newTestModel()
 				setup(&m)
 				m, _ = press(t, m, tea.WindowSizeMsg{Width: width, Height: 40})
-				view := m.View()
+				view := m.render()
 				if !strings.Contains(plain(view), plain(longText)) {
 					t.Errorf("view does not hold the whole text:\n%s", view)
 				}
