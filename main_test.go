@@ -1131,6 +1131,7 @@ const (
 	sessionHTML   = formHTML + noteHTML
 	wrongCodeHTML = `<div class="alert alert-danger" role="alert"><ul style="margin:0;"><li>Güvenlik kodunu yanlış girdiniz veya kodun süresi doldu.</li></ul></div>` + sessionHTML
 	badTokenHTML  = `<div class="alert alert-danger" role="alert"><ul style="margin:0;"><li>Oturum güvenliği doğrulaması başarısız oldu. Lütfen sayfayı yenileyiniz.</li></ul></div>` + sessionHTML
+	badDomainHTML = `<div class="alert alert-danger" role="alert"><ul style="margin:0;"><li>Alan adını yanlış girdiniz. Lütfen kontrol ediniz.</li></ul></div>` + sessionHTML
 )
 
 var (
@@ -1688,8 +1689,9 @@ func TestBatchStopsAfterFiveSiteFailuresInARow(t *testing.T) {
 		prepare func()
 		times   int
 	}{
-		{"form error, which concerns one domain", answer(badTokenHTML), 6},
-		{"rejected code", answer(wrongCodeHTML), 2},
+		{"refused domain, which concerns no other domain", answer(badDomainHTML), 6},
+		{"rejected code", answer(wrongCodeHTML), 1},
+		{"rejected session", answer(badTokenHTML), 1},
 		{"unavailable query page", func() { site.queryStatus = http.StatusServiceUnavailable }, 1},
 		{"blocked CAPTCHA", func() { site.captchaBody = "<html>Request Rejected</html>" }, 1},
 	}

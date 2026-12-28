@@ -2355,8 +2355,8 @@ func sorgulaSite(ctx context.Context, domain, captchaCode string, session *Sessi
 	return html, nil
 }
 
-// formError is a message of the site that refuses the form of one domain. The
-// site itself works.
+// formError is a message of the site that refuses the form, because of the
+// domain or because of the session.
 type formError struct{ message string }
 
 func (e *formError) Error() string { return "sorgu başarısız: " + e.message }
@@ -3242,7 +3242,7 @@ func (b *batchRunner) recordFailure(domain string, err error, queryDuration time
 // failedService returns the service that every domain needs and that caused err.
 // It is empty when the site refused only this domain.
 func failedService(err error) string {
-	if _, ok := errors.AsType[*formError](err); ok {
+	if refused, ok := errors.AsType[*formError](err); ok && strings.Contains(refused.message, "Alan adını yanlış girdiniz") {
 		return ""
 	}
 	if isGeminiError(err) {
