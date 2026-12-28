@@ -2442,6 +2442,17 @@ func classifyError(err error) string {
 	return ErrorCodeGeneralError
 }
 
+// failureExitCode returns the exit code for the error code of a failed domain.
+func failureExitCode(errorCode string) int {
+	switch errorCode {
+	case ErrorCodeNetworkError:
+		return ExitNetworkError
+	case ErrorCodeAPIError, ErrorCodeAPIAuthError:
+		return ExitAPIError
+	}
+	return ExitGeneralError
+}
+
 // networkErrorTexts are the error message parts that mark a network or
 // transport failure in classifyError.
 var networkErrorTexts = []string{
@@ -3059,23 +3070,23 @@ func (b *batchRunner) mergeProgress() {
 // false when too many domains in a row failed because of Gemini.
 func (b *batchRunner) recordFailure(domain string, err error, queryDuration time.Duration) bool {
 	durationMs, durationFormatted := queryDuration.Milliseconds(), formatDuration(queryDuration)
+	errorCode := classifyError(err)
+	b.exitCode = failureExitCode(errorCode)
 	if jsonOutputMode {
 		outputJSONError(JSONErrorOutput{
 			QueryDuration:          &durationMs,
 			QueryDurationFormatted: &durationFormatted,
 			Domain:                 &domain,
 			Error:                  err.Error(),
-			ErrorCode:              classifyError(err),
+			ErrorCode:              errorCode,
 		})
 	} else {
 		fmt.Fprintf(os.Stderr, "❌ %s sorgulanırken hata (%s): %s\n", domain, durationFormatted, err)
 	}
 
 	if !isGeminiError(err) {
-		b.exitCode = ExitNetworkError
 		return true
 	}
-	b.exitCode = ExitAPIError
 	b.geminiFailures++
 	if b.geminiFailures < maxConsecutiveGeminiFailures {
 		return true

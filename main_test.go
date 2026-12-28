@@ -1990,6 +1990,31 @@ func TestDroppedAnswerIsNetworkError(t *testing.T) {
 	}
 }
 
+// The exit code of a failed domain says the same as its errorCode.
+func TestExitCodeMatchesErrorCode(t *testing.T) {
+	tests := []struct {
+		err           error
+		wantErrorCode string
+		wantExit      int
+	}{
+		{errors.New("CAPTCHA kodu hatalı"), ErrorCodeCaptchaSolveError, ExitGeneralError},
+		{errors.New("beklenmedik yanıt formatı: text/plain"), ErrorCodeGeneralError, ExitGeneralError},
+		{errors.New("sorgu başarısız: HTTP 503"), ErrorCodeNetworkError, ExitNetworkError},
+		{&GeminiStageError{Inner: errors.New("HTTP 503")}, ErrorCodeAPIError, ExitAPIError},
+		{&GeminiStageError{Inner: errGeminiAuth}, ErrorCodeAPIAuthError, ExitAPIError},
+	}
+	isolate(t)
+	jsonOutputMode = true
+	for _, tt := range tests {
+		runner := &batchRunner{cfg: testConfig(), progress: &BatchProgress{}}
+		stdout, _ := captureOutput(t, func() { runner.recordFailure("example.com", tt.err, time.Second) })
+		assertJSONErrors(t, stdout, tt.wantErrorCode)
+		if runner.exitCode != tt.wantExit {
+			t.Errorf("%s: exit code = %d, want %d", tt.wantErrorCode, runner.exitCode, tt.wantExit)
+		}
+	}
+}
+
 func TestResumeMessageCountsDomainsOfTheRun(t *testing.T) {
 	isolate(t)
 	useFakeSite(t, newFakeSite())

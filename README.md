@@ -257,15 +257,15 @@ Dosya UTF-8 olarak kaydedilmelidir. Başka bir kodlamayla yazılmış ASCII dı�
 
 ## Exit Kodları
 
-| Kod | Anlam                                                    |
-|-----|----------------------------------------------------------|
-| 0   | Başarılı                                                 |
-| 1   | Genel hata veya okunamayan yanıt (`BİLİNMİYOR`)          |
-| 2   | Geçersiz argüman                                         |
-| 3   | Config hatası (API key eksik veya proxy adresi geçersiz) |
-| 4   | Ağ hatası                                                |
-| 5   | API hatası                                               |
-| 130 | Sorgu `Ctrl+C` veya `SIGTERM` ile kesildi                |
+| Kod | Anlam                                                                    |
+|-----|--------------------------------------------------------------------------|
+| 0   | Başarılı                                                                 |
+| 1   | Genel hata, reddedilen CAPTCHA kodu veya okunamayan yanıt (`BİLİNMİYOR`) |
+| 2   | Geçersiz argüman                                                         |
+| 3   | Config hatası (API key eksik veya proxy adresi geçersiz)                 |
+| 4   | Ağ hatası                                                                |
+| 5   | API hatası                                                               |
+| 130 | Sorgu `Ctrl+C` veya `SIGTERM` ile kesildi                                |
 
 ## Güvenlik Notu
 
