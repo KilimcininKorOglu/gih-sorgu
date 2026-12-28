@@ -3130,7 +3130,7 @@ func (b *batchRunner) saveCompleted(result *QueryResult) {
 		b.mergeProgress()
 	}
 	if err := saveBatchProgress(b.progressFile, b.progress); err != nil {
-		log("⚠️ İlerleme kaydedilemedi: %s\n", err)
+		fmt.Fprintf(os.Stderr, "⚠️ İlerleme kaydedilemedi: %s\n", err)
 		return
 	}
 	b.mergeSaves = true
@@ -3143,7 +3143,7 @@ func (b *batchRunner) mergeProgress() {
 	saved, err := loadBatchProgress(b.progressFile)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			log("⚠️ %s okunamadı, üzerine yazılıyor: %s\n", b.progressFile, err)
+			fmt.Fprintf(os.Stderr, "⚠️ %s okunamadı, üzerine yazılıyor: %s\n", b.progressFile, err)
 		}
 		return
 	}

@@ -1676,6 +1676,22 @@ func TestRunStopsBatchAfterFiveGeminiFailures(t *testing.T) {
 	assertJSONErrors(t, stdout, append(codes, "BATCH_STOPPED")...)
 }
 
+func TestCheckpointWarningsGoToStderr(t *testing.T) {
+	const progressFile = "gih-sorgu-progress.json"
+	isolate(t)
+	useFakeSite(t, newFakeSite())
+	// A directory can be neither read nor replaced
+	if err := os.Mkdir(progressFile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, stdout, stderr := runCLI(t, "--resume", "example.com", "example.org")
+	for _, warning := range []string{"İlerleme kaydedilemedi", progressFile + " okunamadı, üzerine yazılıyor"} {
+		if strings.Contains(stdout, warning) || !strings.Contains(stderr, warning) {
+			t.Errorf("warning %q is not only on stderr:\nstdout: %s\nstderr: %s", warning, stdout, stderr)
+		}
+	}
+}
+
 // A wait of up to 30 seconds without a word looks like a hang.
 func TestRetryMessageNamesTheWait(t *testing.T) {
 	isolate(t)
