@@ -434,7 +434,7 @@ func backupHistory() error {
 // filename, so a failed write leaves the old content in place.
 func writeFileAtomic(filename string, data []byte) (err error) {
 	tmpFile := filename + ".tmp"
-	file, err := os.OpenFile(tmpFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600) // #nosec G304 -- callers pass constant history file names
+	file, err := os.OpenFile(tmpFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600) // #nosec G304 -- the history file name is constant, the checkpoint path is expected CLI input
 	if err != nil {
 		return err
 	}
@@ -464,18 +464,14 @@ func loadBatchProgress(filename string) (*BatchProgress, error) {
 	return &bp, nil
 }
 
-// saveBatchProgress writes checkpoint data to a temp file and renames it
+// saveBatchProgress writes checkpoint data atomically
 func saveBatchProgress(filename string, bp *BatchProgress) error {
 	bp.Updated = time.Now()
 	data, err := json.MarshalIndent(bp, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmpFile := filename + ".tmp"
-	if err := os.WriteFile(tmpFile, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmpFile, filename)
+	return writeFileAtomic(filename, data)
 }
 
 // progressFileName derives a checkpoint filename from the list file name
