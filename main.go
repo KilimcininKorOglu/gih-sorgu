@@ -1431,9 +1431,8 @@ func getSessionCookies(cfg *Config) (map[string]*http.Cookie, error) {
 }
 
 // getCaptcha downloads CAPTCHA image
-func getCaptcha(cfg *Config, existingSession *SessionCache) (*CaptchaResult, error) {
+func getCaptcha(cfg *Config, existingSession *SessionCache) (result *CaptchaResult, err error) {
 	session := existingSession
-	var err error
 	if session == nil || time.Since(session.LastUpdate) > SessionTTL {
 		newCookies, err := getSessionCookies(cfg)
 		if err != nil {
@@ -1472,8 +1471,8 @@ func getCaptcha(cfg *Config, existingSession *SessionCache) (*CaptchaResult, err
 		return nil, fmt.Errorf("CAPTCHA indirme başarısız: %s", translateNetworkError(err))
 	}
 	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
+		_, drainErr := io.Copy(io.Discard, resp.Body)
+		err = errors.Join(err, drainErr, resp.Body.Close())
 	}()
 
 	if resp.StatusCode != 200 {
@@ -1513,7 +1512,7 @@ func getCaptcha(cfg *Config, existingSession *SessionCache) (*CaptchaResult, err
 // ============================================================================
 
 // solveCaptchaWithGemini sends CAPTCHA to Gemini API for solving
-func solveCaptchaWithGemini(imageBuffer []byte, cfg *Config) (string, error) {
+func solveCaptchaWithGemini(imageBuffer []byte, cfg *Config) (code string, err error) {
 	logln("🤖 Gemini API ile CAPTCHA çözülüyor...")
 
 	// Encode image to base64
@@ -1559,7 +1558,7 @@ func solveCaptchaWithGemini(imageBuffer []byte, cfg *Config) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("Gemini API isteği başarısız: %s", translateNetworkError(err)) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() { err = errors.Join(err, resp.Body.Close()) }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxGeminiBodySize))
 	if err != nil {
@@ -1627,7 +1626,7 @@ func solveCaptchaWithGemini(imageBuffer []byte, cfg *Config) (string, error) {
 		}
 	}
 
-	code := captchaCode.String()
+	code = captchaCode.String()
 	if len(code) < 4 || len(code) > 8 {
 		return "", fmt.Errorf("geçersiz CAPTCHA çıktısı: %q -> %q (%d karakter)", text, code, len(code))
 	}

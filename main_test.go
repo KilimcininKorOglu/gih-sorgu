@@ -670,6 +670,7 @@ type fakeSite struct {
 	geminiHeader  http.Header
 	geminiBody    string
 	geminiReadErr error
+	closeErr      error // returned when a CAPTCHA or Gemini body is closed
 	queryHTML     func(domain string, call int) string
 
 	sessionCalls   int
@@ -705,7 +706,9 @@ func (f *fakeSite) RoundTrip(req *http.Request) (*http.Response, error) {
 	case CaptchaPath:
 		f.captchaCookies = append(f.captchaCookies, req.Header.Get("Cookie"))
 		header := http.Header{"Set-Cookie": {"captcha=c1; Path=/"}}
-		return fakeResponse(req, f.captchaStatus, header, f.captchaBody), nil
+		resp := fakeResponse(req, f.captchaStatus, header, f.captchaBody)
+		resp.Body = &closeErrBody{Reader: resp.Body, err: f.closeErr}
+		return resp, nil
 	case SorguPath:
 		return f.query(req)
 	}
@@ -723,8 +726,17 @@ func (f *fakeSite) gemini(req *http.Request) (*http.Response, error) {
 	if f.geminiReadErr != nil {
 		resp.Body = io.NopCloser(&failingReader{r: strings.NewReader(f.geminiBody), err: f.geminiReadErr})
 	}
+	resp.Body = &closeErrBody{Reader: resp.Body, err: f.closeErr}
 	return resp, nil
 }
+
+// closeErrBody is a response body whose Close returns err.
+type closeErrBody struct {
+	io.Reader
+	err error
+}
+
+func (b *closeErrBody) Close() error { return b.err }
 
 // failingReader returns all data of r, then err in place of io.EOF, like a
 // connection that drops after the last byte.
@@ -1275,6 +1287,19 @@ func TestSolveCaptchaWithGeminiReportsBodyReadError(t *testing.T) {
 	}
 	if got := classifyError(err); got != ErrorCodeAPIError {
 		t.Fatalf("classifyError(%q) = %s, want %s", err, got, ErrorCodeAPIError)
+	}
+}
+
+func TestResponseBodyCloseErrorsAreReported(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	site.closeErr = errors.New("close failed")
+	useFakeSite(t, site)
+	if _, err := getCaptcha(testConfig(), nil); !errors.Is(err, site.closeErr) {
+		t.Errorf("getCaptcha error = %v, want %v", err, site.closeErr)
+	}
+	if _, err := solveCaptchaWithGemini([]byte{0xFF, 0xD8}, testConfig()); !errors.Is(err, site.closeErr) {
+		t.Errorf("solveCaptchaWithGemini error = %v, want %v", err, site.closeErr)
 	}
 }
 
