@@ -1,6 +1,8 @@
 .PHONY: build build-all clean test test-race test-cover test-verbose bench run fmt vet cyclo lint help
 
 BINARY_NAME=gih-sorgu
+# .exe on Windows, empty on the other systems
+EXE=$(shell go env GOEXE)
 DIST_DIR=dist
 GOOS=$(shell go env GOOS)
 GOARCH=$(shell go env GOARCH)
@@ -10,7 +12,7 @@ BUILD_TIME=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS=-s -w -X 'main.Version=$(VERSION)' -X 'main.BuildCommit=$(COMMIT)' -X 'main.BuildTime=$(BUILD_TIME)'
 
 build:
-	go build -ldflags "$(LDFLAGS)" -o $(BINARY_NAME) .
+	go build -ldflags "$(LDFLAGS)" -o $(BINARY_NAME)$(EXE) .
 
 build-all:
 	@mkdir -p $(DIST_DIR)
@@ -22,7 +24,7 @@ build-all:
 	GOOS=darwin GOARCH=arm64  go build -ldflags "$(LDFLAGS)" -o $(DIST_DIR)/$(BINARY_NAME)-darwin-arm64 .
 
 clean:
-	rm -f $(BINARY_NAME)
+	rm -f $(BINARY_NAME)$(EXE)
 	rm -rf $(DIST_DIR)
 	go clean
 
@@ -42,7 +44,7 @@ bench:
 	go test -bench=. -benchmem ./...
 
 run: build
-	./$(BINARY_NAME)
+	./$(BINARY_NAME)$(EXE)
 
 fmt:
 	go fmt ./...

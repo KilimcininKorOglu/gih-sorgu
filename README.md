@@ -90,15 +90,15 @@ Get-FileHash gih-sorgu-windows-amd64.exe -Algorithm SHA256
 
 ### Kaynak Koddan Derleme
 
-Git ve Go 1.26.12 veya daha yeni bir sürüm gerekir. Linux ve macOS'ta ayrıca `make` gerekir.
+Git, `make` ve Go 1.26.12 veya daha yeni bir sürüm gerekir.
 
 ```bash
 git clone https://github.com/KilimcininKorOglu/gih-sorgu.git
 cd gih-sorgu
-
-make build        # Linux ve macOS
-build.bat build   # Windows
+make build
 ```
+
+Windows'ta komutları Git ile gelen Git Bash içinde çalıştırın. `make` yüklü değilse `winget install ezwinports.make` komutuyla kurun ve Git Bash'i yeniden açın.
 
 ## Yapılandırma
 
@@ -384,8 +384,6 @@ Toplu sorguda birden fazla domain hata alırsa son hatanın kodu döner. Okunama
 | `make test-verbose` | Testleri ayrıntılı çıktıyla çalıştırır                        |
 | `make clean`        | Derleme çıktılarını siler                                     |
 | `make help`         | Bütün hedefleri listeler                                      |
-
-Windows'ta aynı hedefleri `build.bat <hedef>` ile çalıştırın. Argümansız `build.bat`, `build-all` hedefini çalıştırır.
 
 Katkı göndermeden önce `make lint` ve `make test` komutlarının hatasız bittiğini kontrol edin. Sürümler arasındaki değişiklikler [CHANGELOG.md](CHANGELOG.md) dosyasındadır.
 
