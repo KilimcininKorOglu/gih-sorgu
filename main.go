@@ -2365,8 +2365,19 @@ func firstGroup(re *regexp.Regexp, s string) *string {
 // OUTPUT FORMATTING
 // ============================================================================
 
-// printResult prints result in text format
-func printResult(result *QueryResult, duration time.Duration) {
+// writeOutput writes text and a line break to stdout. It reports a failed write
+// on stderr and returns false.
+func writeOutput(text string) bool {
+	if _, err := fmt.Println(text); err != nil {
+		fmt.Fprintf(os.Stderr, "❌ Çıktı yazılamadı: %s\n", err)
+		return false
+	}
+	return true
+}
+
+// printResult prints result in text format. It returns false when the write
+// failed.
+func printResult(result *QueryResult, duration time.Duration) bool {
 	double, single := strings.Repeat("═", 60), strings.Repeat("─", 60)
 	text := describeResult(result, duration)
 
@@ -2378,11 +2389,12 @@ func printResult(result *QueryResult, duration time.Duration) {
 		lines = append(lines, single, text.message)
 	}
 	lines = append(lines, double, "")
-	fmt.Println(strings.Join(lines, "\n"))
+	return writeOutput(strings.Join(lines, "\n"))
 }
 
-// outputJSON outputs result in JSON format
-func outputJSON(result *QueryResult, duration time.Duration) {
+// outputJSON outputs result in JSON format. It returns false when the output
+// failed.
+func outputJSON(result *QueryResult, duration time.Duration) bool {
 	durationMs := duration.Milliseconds()
 	durationFormatted := formatDuration(duration)
 
@@ -2404,9 +2416,9 @@ func outputJSON(result *QueryResult, duration time.Duration) {
 	jsonBytes, err := json.MarshalIndent(output, "", "  ")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ JSON çıktısı oluşturulamadı: %s\n", err)
-		return
+		return false
 	}
-	fmt.Println(string(jsonBytes))
+	return writeOutput(string(jsonBytes))
 }
 
 // classifyError maps an error to a machine-readable error code.
@@ -2469,16 +2481,17 @@ var networkErrorTexts = []string{
 	"WAF tarafından engellendi",
 }
 
-// outputJSONError outputs error in JSON format
-func outputJSONError(output JSONErrorOutput) {
+// outputJSONError outputs error in JSON format. It returns false when the
+// output failed.
+func outputJSONError(output JSONErrorOutput) bool {
 	output.Timestamp = time.Now().UTC().Format(time.RFC3339)
 
 	jsonBytes, err := json.MarshalIndent(output, "", "  ")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ JSON hata çıktısı oluşturulamadı: %s\n", err)
-		return
+		return false
 	}
-	fmt.Println(string(jsonBytes))
+	return writeOutput(string(jsonBytes))
 }
 
 // ============================================================================
@@ -2964,9 +2977,7 @@ func (b *batchRunner) queryDomain(ctx context.Context, domain string) bool {
 		}
 		return b.recordFailure(domain, err, time.Since(startTime))
 	}
-	queryDuration := time.Since(startTime)
-	b.recordResult(parseHTML(html, domain), queryDuration)
-	return true
+	return b.recordResult(parseHTML(html, domain), time.Since(startTime))
 }
 
 // printAttemptError prints the error of an attempt, unless the user cancelled it.
@@ -3015,20 +3026,22 @@ func (b *batchRunner) attempt(ctx context.Context, domain string, retry int) (st
 
 // recordResult prints the result of a domain and saves a readable one as
 // completed. An unreadable result stays open for --resume and sets the exit
-// code, unless a failed domain already set it.
-func (b *batchRunner) recordResult(result *QueryResult, queryDuration time.Duration) {
+// code, unless a failed domain already set it. So does a result that could not
+// be printed; it also returns false, because the next one would be lost too.
+func (b *batchRunner) recordResult(result *QueryResult, queryDuration time.Duration) bool {
 	b.geminiFailures = 0
 	b.results = append(b.results, result)
-	if result.Parsed {
+	printTo := printResult
+	if jsonOutputMode {
+		printTo = outputJSON
+	}
+	printed := printTo(result, queryDuration)
+	if printed && result.Parsed {
 		b.saveCompleted(result)
 	} else if b.exitCode == ExitSuccess {
 		b.exitCode = ExitGeneralError
 	}
-	if jsonOutputMode {
-		outputJSON(result, queryDuration)
-	} else {
-		printResult(result, queryDuration)
-	}
+	return printed
 }
 
 // saveCompleted adds a result to the progress file of a batch.
@@ -3067,19 +3080,22 @@ func (b *batchRunner) mergeProgress() {
 }
 
 // recordFailure prints the error of a domain and sets the exit code. It returns
-// false when too many domains in a row failed because of Gemini.
+// false when too many domains in a row failed because of Gemini, or when the
+// error could not be printed.
 func (b *batchRunner) recordFailure(domain string, err error, queryDuration time.Duration) bool {
 	durationMs, durationFormatted := queryDuration.Milliseconds(), formatDuration(queryDuration)
 	errorCode := classifyError(err)
 	b.exitCode = failureExitCode(errorCode)
 	if jsonOutputMode {
-		outputJSONError(JSONErrorOutput{
+		if !outputJSONError(JSONErrorOutput{
 			QueryDuration:          &durationMs,
 			QueryDurationFormatted: &durationFormatted,
 			Domain:                 &domain,
 			Error:                  err.Error(),
 			ErrorCode:              errorCode,
-		})
+		}) {
+			return false
+		}
 	} else {
 		fmt.Fprintf(os.Stderr, "❌ %s sorgulanırken hata (%s): %s\n", domain, durationFormatted, err)
 	}

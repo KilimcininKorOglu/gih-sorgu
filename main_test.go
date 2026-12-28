@@ -2015,6 +2015,46 @@ func TestExitCodeMatchesErrorCode(t *testing.T) {
 	}
 }
 
+func TestBatchStopsWhenItsOutputFails(t *testing.T) {
+	tests := map[string]struct {
+		args         []string
+		geminiStatus int
+	}{
+		"text result": {nil, http.StatusOK},
+		"JSON result": {[]string{"--json"}, http.StatusOK},
+		"JSON error":  {[]string{"--json"}, http.StatusForbidden},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			site.geminiStatus = tt.geminiStatus
+			useFakeSite(t, site)
+			readOnly, err := os.Open(os.DevNull)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeFile(t, readOnly)
+
+			os.Args = append(append([]string{"gih-sorgu"}, tt.args...), "example.com", "example.org")
+			var code int
+			_, stderr := captureOutput(t, func() {
+				os.Stdout = readOnly // every write fails
+				code = run()
+			})
+			if code == ExitSuccess || !strings.Contains(stderr, "Çıktı yazılamadı") {
+				t.Errorf("exit code = %d, want an error that names the output:\n%s", code, stderr)
+			}
+			if site.geminiCalls != 1 {
+				t.Errorf("queried domains = %d, want 1 before the batch stops", site.geminiCalls)
+			}
+			if _, err := os.Stat("gih-sorgu-progress.json"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("checkpoint holds a result that nobody saw: %v", err)
+			}
+		})
+	}
+}
+
 func TestResumeMessageCountsDomainsOfTheRun(t *testing.T) {
 	isolate(t)
 	useFakeSite(t, newFakeSite())
