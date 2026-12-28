@@ -162,59 +162,6 @@ func TestLoadEnvFileAt(t *testing.T) {
 	}
 }
 
-func TestParseHTML(t *testing.T) {
-	t.Run("blocked", func(t *testing.T) {
-		html := `<div class="error">Bu alan adı aile ve çocuk profilinde görüntülenememektedir.</div>
-			<img src="/assets/error.png">
-			görüntülenememektedir. (2024-10-20 22:34:15)`
-
-		got := parseHTML(html, "discord.com")
-		if !got.Parsed || !got.EngelliMi {
-			t.Fatalf("got Parsed=%v EngelliMi=%v, want blocked parsed result", got.Parsed, got.EngelliMi)
-		}
-		if got.EngelTarihi == nil || *got.EngelTarihi != "2024-10-20 22:34:15" {
-			t.Fatalf("EngelTarihi = %#v, want 2024-10-20 22:34:15", got.EngelTarihi)
-		}
-		if got.Mesaj == nil || *got.Mesaj == "" {
-			t.Fatalf("Mesaj was not parsed")
-		}
-	})
-
-	t.Run("accessible", func(t *testing.T) {
-		html := `<table id="tbl_sorgu"><tr><td><img src="/assets/success.png"></td></tr></table>
-			<div class="success">Bu alan adı görüntülenebilir.</div>`
-
-		got := parseHTML(html, "example.com")
-		if !got.Parsed || got.EngelliMi {
-			t.Fatalf("got Parsed=%v EngelliMi=%v, want accessible parsed result", got.Parsed, got.EngelliMi)
-		}
-		if got.AileProfili != "erisim" || got.CocukProfili != "erisim" {
-			t.Fatalf("profiles = %q/%q, want erisim/erisim", got.AileProfili, got.CocukProfili)
-		}
-	})
-
-	t.Run("mixed profiles", func(t *testing.T) {
-		html := `<td id="profile"><img src="/assets/success.png"></td>
-			<td id="profile"><img src="/assets/error.png"></td>
-			<div class="error">Çocuk profilinde görüntülenememektedir.</div>`
-
-		got := parseHTML(html, "example.com")
-		if !got.Parsed || !got.EngelliMi {
-			t.Fatalf("got Parsed=%v EngelliMi=%v, want mixed blocked result", got.Parsed, got.EngelliMi)
-		}
-		if got.AileProfili != "erisim" || got.CocukProfili != "engelli" {
-			t.Fatalf("profiles = %q/%q, want erisim/engelli", got.AileProfili, got.CocukProfili)
-		}
-	})
-
-	t.Run("unknown", func(t *testing.T) {
-		got := parseHTML("<html><body>unexpected response</body></html>", "example.com")
-		if got.Parsed {
-			t.Fatalf("Parsed = true, want false for unknown HTML")
-		}
-	})
-}
-
 func TestIsCaptchaError(t *testing.T) {
 	if !isCaptchaError("Güvenlik kodu hatalı") {
 		t.Fatalf("expected Turkish CAPTCHA error to be detected")
@@ -529,7 +476,7 @@ func TestClassifyError(t *testing.T) {
 	}
 }
 
-func TestParseHTMLFallbacks(t *testing.T) {
+func TestParseHTML(t *testing.T) {
 	tests := []struct {
 		name     string
 		html     string
@@ -537,6 +484,34 @@ func TestParseHTMLFallbacks(t *testing.T) {
 		wantDate string
 		wantMsg  string
 	}{
+		{
+			name: "blocked",
+			html: `<div class="error">Bu alan adı aile ve çocuk profilinde görüntülenememektedir.</div>
+				<img src="/assets/error.png">
+				görüntülenememektedir. (2024-10-20 22:34:15)`,
+			want:     QueryResult{AileProfili: "engelli", CocukProfili: "engelli", EngelliMi: true, Parsed: true},
+			wantDate: "2024-10-20 22:34:15",
+			wantMsg:  "Bu alan adı aile ve çocuk profilinde görüntülenememektedir.",
+		},
+		{
+			name: "accessible",
+			html: `<table id="tbl_sorgu"><tr><td><img src="/assets/success.png"></td></tr></table>
+				<div class="success">Bu alan adı görüntülenebilir.</div>`,
+			want:    QueryResult{AileProfili: "erisim", CocukProfili: "erisim", Parsed: true},
+			wantMsg: "Bu alan adı görüntülenebilir.",
+		},
+		{
+			name: "mixed profiles",
+			html: `<td id="profile"><img src="/assets/success.png"></td>
+				<td id="profile"><img src="/assets/error.png"></td>
+				<div class="error">Çocuk profilinde görüntülenememektedir.</div>`,
+			want:    QueryResult{AileProfili: "erisim", CocukProfili: "engelli", EngelliMi: true, Parsed: true},
+			wantMsg: "Çocuk profilinde görüntülenememektedir.",
+		},
+		{
+			name: "unknown",
+			html: unknownHTML,
+		},
 		{
 			name:     "blocked by image with date and message",
 			html:     blockedHTML,
