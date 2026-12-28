@@ -3731,6 +3731,21 @@ func TestGeminiErrorHidesTheAPIKey(t *testing.T) {
 	}
 }
 
+// A placeholder such as KEY is also a part of the names that Google sends.
+func TestShortAPIKeyKeepsTheErrorClass(t *testing.T) {
+	const body = `{"error":{"status":"INVALID_ARGUMENT","message":"API key not valid.","details":[{"reason":"API_KEY_INVALID"}]}}`
+	for _, key := range []string{"KEY", "e"} {
+		isolate(t)
+		site := newFakeSite()
+		site.geminiStatus, site.geminiBody = http.StatusBadRequest, body
+		useFakeSite(t, site)
+		t.Setenv("GEMINI_API_KEY", key)
+		if _, stdout, _ := runCLI(t, "--json", "example.com"); !strings.Contains(stdout, `"API_AUTH_ERROR"`) {
+			t.Errorf("key %q: no API_AUTH_ERROR in the output:\n%s", key, stdout)
+		}
+	}
+}
+
 // A field that cuts the text would query another domain or refuse a valid one.
 func TestTUIKeepsALongPastedAddress(t *testing.T) {
 	longest := strings.Repeat(strings.Repeat("a", 61)+".", 4) + "com"

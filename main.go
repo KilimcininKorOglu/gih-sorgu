@@ -2143,9 +2143,7 @@ func requestCaptchaCode(ctx context.Context, imageBuffer []byte, cfg *Config) (c
 		return "", fmt.Errorf("Gemini API isteği başarısız: %s", translateNetworkError(err)) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
 	}
 	if resp.StatusCode != 200 {
-		// Google names a suspended key in its message, and users share error texts
-		body = bytes.ReplaceAll(body, []byte(cfg.GeminiAPIKey), []byte("[API anahtarı]"))
-		return "", geminiStatusError(resp, body)
+		return "", geminiStatusError(resp, body, cfg.GeminiAPIKey)
 	}
 
 	text, err := parseGeminiText(body)
@@ -2199,17 +2197,22 @@ func newGeminiRequest(ctx context.Context, imageBuffer []byte, cfg *Config) (*ht
 }
 
 // geminiStatusError turns a non-200 Gemini response into an error. A quota
-// error carries the delay that the server asks for when it names one.
-func geminiStatusError(resp *http.Response, body []byte) error {
+// error carries the delay that the server asks for when it names one. Google
+// names a suspended key in its message and users share error texts, so the
+// message never holds apiKey.
+func geminiStatusError(resp *http.Response, body []byte, apiKey string) error {
 	var geminiErr GeminiError
 	// A partly decoded body can still hold the message
 	if err := json.Unmarshal(body, &geminiErr); err != nil {
 		verbose(levelWarn, "Gemini hata yanıtı JSON değil: %s", err)
 	}
-	if geminiErr.Error.Message == "" {
-		geminiErr.Error.Message = bodyPreview(body)
+	const placeholder = "[API anahtarı]"
+	message := strings.ReplaceAll(geminiErr.Error.Message, apiKey, placeholder)
+	if message == "" {
+		// Replace before the cut, which could leave a part of the key
+		message = bodyPreview(bytes.ReplaceAll(body, []byte(apiKey), []byte(placeholder)))
 	}
-	detail := fmt.Sprintf("HTTP %d [%s]: %s", resp.StatusCode, geminiErr.Error.Status, geminiErr.Error.Message)
+	detail := fmt.Sprintf("HTTP %d [%s]: %s", resp.StatusCode, geminiErr.Error.Status, message)
 	if geminiErr.hasReason("API_KEY_INVALID") {
 		return fmt.Errorf("%w: %s", errGeminiAuth, detail)
 	}
