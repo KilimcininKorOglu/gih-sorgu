@@ -2,6 +2,9 @@
 captcha.png
 captcha.jpg
 history.json
+history.json.bak
+gih-sorgu-progress.json
+*.progress.json
 
 # Go binaries
 gih-sorgu
