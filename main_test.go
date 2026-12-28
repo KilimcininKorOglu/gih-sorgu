@@ -1188,7 +1188,7 @@ func TestGetCaptchaSession(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			site := newFakeSite()
 			useFakeSite(t, site)
-			res, err := getCaptcha(testConfig(), tt.session)
+			res, err := getCaptcha(t.Context(), testConfig(), tt.session)
 			if err != nil {
 				t.Fatalf("getCaptcha returned error: %v", err)
 			}
@@ -1206,7 +1206,7 @@ func TestSorgulaSiteReportsRejectedToken(t *testing.T) {
 	isolate(t)
 	useFakeSite(t, newFakeSite())
 	session := &SessionCache{CSRFToken: "expired", LastUpdate: time.Now()}
-	_, err := sorgulaSite("example.com", "AB12CD", session, testConfig())
+	_, err := sorgulaSite(t.Context(), "example.com", "AB12CD", session, testConfig())
 	if err == nil || !strings.Contains(err.Error(), "Oturum güvenliği doğrulaması başarısız oldu") {
 		t.Fatalf("sorgulaSite error = %v, want the message of the site", err)
 	}
@@ -1220,7 +1220,7 @@ func TestGetCaptchaSendsSessionCookie(t *testing.T) {
 	site := newFakeSite()
 	useFakeSite(t, site)
 	session := &SessionCache{Cookies: map[string]*http.Cookie{"PHPSESSID": {Name: "PHPSESSID", Value: "old"}}, LastUpdate: time.Now()}
-	if _, err := getCaptcha(testConfig(), session); err != nil {
+	if _, err := getCaptcha(t.Context(), testConfig(), session); err != nil {
 		t.Fatalf("getCaptcha returned error: %v", err)
 	}
 	if len(site.captchaCookies) != 1 || site.captchaCookies[0] != "PHPSESSID=old" {
@@ -1247,7 +1247,7 @@ func TestGetCaptchaRejectsBadResponses(t *testing.T) {
 			site := newFakeSite()
 			tt.setup(site)
 			useFakeSite(t, site)
-			_, err := getCaptcha(testConfig(), nil)
+			_, err := getCaptcha(t.Context(), testConfig(), nil)
 			if err == nil {
 				t.Fatalf("getCaptcha returned nil error, want a failure")
 			}
@@ -1271,7 +1271,7 @@ func TestSolveCaptchaWithGeminiCleansCode(t *testing.T) {
 			site := newFakeSite()
 			site.geminiBody = geminiJSON(t, tt.text, "STOP")
 			useFakeSite(t, site)
-			got, err := solveCaptchaWithGemini([]byte{0xFF, 0xD8}, testConfig())
+			got, err := solveCaptchaWithGemini(t.Context(), []byte{0xFF, 0xD8}, testConfig())
 			if err != nil || got != tt.want {
 				t.Fatalf("solveCaptchaWithGemini = %q, %v; want %q", got, err, tt.want)
 			}
@@ -1312,7 +1312,7 @@ func TestSolveCaptchaWithGeminiErrors(t *testing.T) {
 			site := newFakeSite()
 			site.geminiStatus, site.geminiHeader, site.geminiBody = tt.status, tt.header, tt.body(t)
 			useFakeSite(t, site)
-			code, err := solveCaptchaWithGemini([]byte{0xFF, 0xD8}, testConfig())
+			code, err := solveCaptchaWithGemini(t.Context(), []byte{0xFF, 0xD8}, testConfig())
 			if err == nil {
 				t.Fatalf("solveCaptchaWithGemini = %q, nil; want an error", code)
 			}
@@ -1328,7 +1328,7 @@ func TestSolveCaptchaWithGeminiReportsBodyReadError(t *testing.T) {
 	site := newFakeSite()
 	site.geminiReadErr = errors.New("connection reset by peer")
 	useFakeSite(t, site)
-	code, err := solveCaptchaWithGemini([]byte{0xFF, 0xD8}, testConfig())
+	code, err := solveCaptchaWithGemini(t.Context(), []byte{0xFF, 0xD8}, testConfig())
 	if err == nil {
 		t.Fatalf("solveCaptchaWithGemini = %q, nil; want the body read error", code)
 	}
@@ -1418,17 +1418,17 @@ func TestResponseBodyCloseErrorsAreReported(t *testing.T) {
 	site := newFakeSite()
 	site.closeErr = errors.New("close failed")
 	useFakeSite(t, site)
-	if _, err := getSession(testConfig()); !errors.Is(err, site.closeErr) {
+	if _, err := getSession(t.Context(), testConfig()); !errors.Is(err, site.closeErr) {
 		t.Errorf("getSession error = %v, want %v", err, site.closeErr)
 	}
 	session := &SessionCache{LastUpdate: time.Now()}
-	if _, err := getCaptcha(testConfig(), session); !errors.Is(err, site.closeErr) {
+	if _, err := getCaptcha(t.Context(), testConfig(), session); !errors.Is(err, site.closeErr) {
 		t.Errorf("getCaptcha error = %v, want %v", err, site.closeErr)
 	}
-	if _, err := sorgulaSite("example.com", "abcd", session, testConfig()); !errors.Is(err, site.closeErr) {
+	if _, err := sorgulaSite(t.Context(), "example.com", "abcd", session, testConfig()); !errors.Is(err, site.closeErr) {
 		t.Errorf("sorgulaSite error = %v, want %v", err, site.closeErr)
 	}
-	if _, err := solveCaptchaWithGemini([]byte{0xFF, 0xD8}, testConfig()); !errors.Is(err, site.closeErr) {
+	if _, err := solveCaptchaWithGemini(t.Context(), []byte{0xFF, 0xD8}, testConfig()); !errors.Is(err, site.closeErr) {
 		t.Errorf("solveCaptchaWithGemini error = %v, want %v", err, site.closeErr)
 	}
 }
@@ -1753,7 +1753,7 @@ func TestTUIQueryDomain(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		site := newFakeSite()
 		useFakeSite(t, site)
-		msg, ok := newTestModel().queryDomain("example.com")().(QueryMsg)
+		msg, ok := newTestModel().queryDomain(t.Context(), "example.com")().(QueryMsg)
 		if !ok || msg.Error != nil || msg.Domain != "example.com" || msg.Result == nil || msg.Result.Domain != "example.com" {
 			t.Fatalf("queryDomain message = %+v, want a result for example.com", msg)
 		}
@@ -1763,7 +1763,7 @@ func TestTUIQueryDomain(t *testing.T) {
 		site := newFakeSite()
 		site.geminiStatus, site.geminiBody = http.StatusUnauthorized, geminiAuthBody
 		useFakeSite(t, site)
-		msg, ok := newTestModel().queryDomain("example.com")().(QueryMsg)
+		msg, ok := newTestModel().queryDomain(t.Context(), "example.com")().(QueryMsg)
 		if !ok || msg.Error == nil || site.geminiCalls != 1 {
 			t.Fatalf("message %+v after %d Gemini calls, want an error after 1 call", msg, site.geminiCalls)
 		}

@@ -536,10 +536,10 @@ type attemptFailure struct {
 
 // queryWithRetries runs attempt up to MaxRetries times and returns the HTML of
 // the first success, or the error of the last attempt.
-func queryWithRetries(attempt func(retry int) (string, *attemptFailure)) (string, error) {
+func queryWithRetries(ctx context.Context, attempt func(ctx context.Context, retry int) (string, *attemptFailure)) (string, error) {
 	var lastErr error
 	for retry := range MaxRetries {
-		html, failure := attempt(retry)
+		html, failure := attempt(ctx, retry)
 		if failure == nil {
 			return html, nil
 		}
@@ -748,7 +748,7 @@ func (m TUIModel) startQuery(domain string) (TUIModel, tea.Cmd) {
 	m.currentQuery = domain
 	m.state = stateQuerying
 	m.textInput.Blur()
-	return m, m.queryDomain(domain)
+	return m, m.queryDomain(context.Background(), domain)
 }
 
 // selectNextHistory puts the next history domain, newest first, in the input.
@@ -790,11 +790,11 @@ func (m TUIModel) handleQueryMsg(msg QueryMsg) TUIModel {
 }
 
 // queryDomain performs the domain query asynchronously
-func (m TUIModel) queryDomain(domain string) tea.Cmd {
+func (m TUIModel) queryDomain(ctx context.Context, domain string) tea.Cmd {
 	return func() tea.Msg {
 		startTime := time.Now()
-		html, err := queryWithRetries(func(retry int) (string, *attemptFailure) {
-			return m.attemptQuery(domain, retry)
+		html, err := queryWithRetries(ctx, func(ctx context.Context, retry int) (string, *attemptFailure) {
+			return m.attemptQuery(ctx, domain, retry)
 		})
 		if err != nil {
 			return QueryMsg{Domain: domain, Error: err}
@@ -809,18 +809,18 @@ func (m TUIModel) queryDomain(domain string) tea.Cmd {
 }
 
 // attemptQuery runs one silent CAPTCHA, solve and query round with a new session.
-func (m TUIModel) attemptQuery(domain string, retry int) (string, *attemptFailure) {
-	captchaResult, err := getCaptcha(m.config, nil)
+func (m TUIModel) attemptQuery(ctx context.Context, domain string, retry int) (string, *attemptFailure) {
+	captchaResult, err := getCaptcha(ctx, m.config, nil)
 	if err != nil {
 		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry)}
 	}
 
-	captchaCode, err := solveCaptchaWithGemini(captchaResult.ImageBuffer, m.config)
+	captchaCode, err := solveCaptchaWithGemini(ctx, captchaResult.ImageBuffer, m.config)
 	if err != nil {
 		return "", &attemptFailure{err: err, permanent: isPermanentError(err), delay: geminiRetryDelay(err)}
 	}
 
-	html, err := sorgulaSite(domain, captchaCode, captchaResult.Session, m.config)
+	html, err := sorgulaSite(ctx, domain, captchaCode, captchaResult.Session, m.config)
 	if err != nil {
 		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry)}
 	}
@@ -1493,10 +1493,10 @@ func decompressResponse(body io.Reader, encoding string) (data []byte, err error
 
 // getSession opens a session: it reads the cookies and the form token of the
 // query page.
-func getSession(cfg *Config) (session *SessionCache, err error) {
+func getSession(ctx context.Context, cfg *Config) (session *SessionCache, err error) {
 	logln("🔗 Session başlatılıyor...")
 
-	req, err := http.NewRequest("GET", BaseURL+QueryPath, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", BaseURL+QueryPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1528,10 +1528,10 @@ func getSession(cfg *Config) (session *SessionCache, err error) {
 }
 
 // getCaptcha downloads CAPTCHA image
-func getCaptcha(cfg *Config, existingSession *SessionCache) (result *CaptchaResult, err error) {
+func getCaptcha(ctx context.Context, cfg *Config, existingSession *SessionCache) (result *CaptchaResult, err error) {
 	session := existingSession
 	if session == nil || time.Since(session.LastUpdate) > SessionTTL {
-		session, err = getSession(cfg)
+		session, err = getSession(ctx, cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -1539,7 +1539,7 @@ func getCaptcha(cfg *Config, existingSession *SessionCache) (result *CaptchaResu
 
 	logln("📥 CAPTCHA indiriliyor...")
 
-	req, err := newCaptchaRequest(cfg, session.Cookies)
+	req, err := newCaptchaRequest(ctx, cfg, session.Cookies)
 	if err != nil {
 		return nil, err
 	}
@@ -1577,11 +1577,11 @@ func getCaptcha(cfg *Config, existingSession *SessionCache) (result *CaptchaResu
 }
 
 // newCaptchaRequest builds the CAPTCHA image request for a session.
-func newCaptchaRequest(cfg *Config, cookies map[string]*http.Cookie) (*http.Request, error) {
+func newCaptchaRequest(ctx context.Context, cfg *Config, cookies map[string]*http.Cookie) (*http.Request, error) {
 	// Build URL with random parameter
 	captchaURL := fmt.Sprintf("%s%s?rnd=%f", BaseURL, CaptchaPath, rand.Float64()) // #nosec G404 -- cache-buster query param, not security-sensitive
 
-	req, err := http.NewRequest("GET", captchaURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", captchaURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1620,10 +1620,10 @@ func validateCaptchaImage(imageData []byte) error {
 // ============================================================================
 
 // solveCaptchaWithGemini sends CAPTCHA to Gemini API for solving
-func solveCaptchaWithGemini(imageBuffer []byte, cfg *Config) (code string, err error) {
+func solveCaptchaWithGemini(ctx context.Context, imageBuffer []byte, cfg *Config) (code string, err error) {
 	logln("🤖 Gemini API ile CAPTCHA çözülüyor...")
 
-	req, err := newGeminiRequest(imageBuffer, cfg)
+	req, err := newGeminiRequest(ctx, imageBuffer, cfg)
 	if err != nil {
 		return "", err
 	}
@@ -1656,7 +1656,7 @@ func solveCaptchaWithGemini(imageBuffer []byte, cfg *Config) (code string, err e
 }
 
 // newGeminiRequest builds the generateContent request for a CAPTCHA image.
-func newGeminiRequest(imageBuffer []byte, cfg *Config) (*http.Request, error) {
+func newGeminiRequest(ctx context.Context, imageBuffer []byte, cfg *Config) (*http.Request, error) {
 	// Encode image to base64
 	base64Image := base64.StdEncoding.EncodeToString(imageBuffer)
 
@@ -1688,7 +1688,7 @@ func newGeminiRequest(imageBuffer []byte, cfg *Config) (*http.Request, error) {
 		cfg.GeminiModel,
 	)
 
-	req, err := http.NewRequest("POST", apiURL, bytes.NewReader(jsonBody))
+	req, err := http.NewRequestWithContext(ctx, "POST", apiURL, bytes.NewReader(jsonBody))
 	if err != nil {
 		return nil, err
 	}
@@ -1783,7 +1783,7 @@ func cleanCaptchaCode(text string) (string, error) {
 // ============================================================================
 
 // sorgulaSite queries a domain on GIH
-func sorgulaSite(domain, captchaCode string, session *SessionCache, cfg *Config) (html string, err error) {
+func sorgulaSite(ctx context.Context, domain, captchaCode string, session *SessionCache, cfg *Config) (html string, err error) {
 	log("\n🔍 Sorgulanıyor: %s\n", domain)
 
 	// Build form data
@@ -1792,7 +1792,7 @@ func sorgulaSite(domain, captchaCode string, session *SessionCache, cfg *Config)
 	formData.Set("domain_name", domain)
 	formData.Set("security_code", captchaCode)
 
-	req, err := http.NewRequest("POST", BaseURL+QueryPath, strings.NewReader(formData.Encode()))
+	req, err := http.NewRequestWithContext(ctx, "POST", BaseURL+QueryPath, strings.NewReader(formData.Encode()))
 	if err != nil {
 		return "", err
 	}
@@ -2407,7 +2407,7 @@ func (b *batchRunner) runAll(ctx context.Context, domains []string) bool {
 		if len(domains) > 1 {
 			log("\n[%d/%d] %s\n", i+1, len(domains), domain)
 		}
-		if !b.queryDomain(domain) {
+		if !b.queryDomain(context.Background(), domain) {
 			return true
 		}
 
@@ -2421,10 +2421,10 @@ func (b *batchRunner) runAll(ctx context.Context, domains []string) bool {
 
 // queryDomain queries one domain and reports the outcome. It returns false when
 // the batch must stop.
-func (b *batchRunner) queryDomain(domain string) bool {
+func (b *batchRunner) queryDomain(ctx context.Context, domain string) bool {
 	startTime := time.Now()
-	html, err := queryWithRetries(func(retry int) (string, *attemptFailure) {
-		return b.attempt(domain, retry)
+	html, err := queryWithRetries(ctx, func(ctx context.Context, retry int) (string, *attemptFailure) {
+		return b.attempt(ctx, domain, retry)
 	})
 	if err != nil {
 		return b.recordFailure(domain, err)
@@ -2436,8 +2436,8 @@ func (b *batchRunner) queryDomain(domain string) bool {
 
 // attempt runs one CAPTCHA, solve and query round. A Gemini failure keeps the
 // session; every other failure drops it.
-func (b *batchRunner) attempt(domain string, retry int) (string, *attemptFailure) {
-	captchaResult, err := getCaptcha(b.cfg, b.session)
+func (b *batchRunner) attempt(ctx context.Context, domain string, retry int) (string, *attemptFailure) {
+	captchaResult, err := getCaptcha(ctx, b.cfg, b.session)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ CAPTCHA hatası: %s\n", err)
 		b.session = nil
@@ -2445,7 +2445,7 @@ func (b *batchRunner) attempt(domain string, retry int) (string, *attemptFailure
 	}
 	b.session = captchaResult.Session
 
-	captchaCode, err := solveCaptchaWithGemini(captchaResult.ImageBuffer, b.cfg)
+	captchaCode, err := solveCaptchaWithGemini(ctx, captchaResult.ImageBuffer, b.cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ CAPTCHA çözülemedi: %s\n", err)
 		return "", &attemptFailure{
@@ -2456,7 +2456,7 @@ func (b *batchRunner) attempt(domain string, retry int) (string, *attemptFailure
 		}
 	}
 
-	html, err := sorgulaSite(domain, captchaCode, b.session, b.cfg)
+	html, err := sorgulaSite(ctx, domain, captchaCode, b.session, b.cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ Sorgu hatası: %s\n", err)
 		b.session = nil
