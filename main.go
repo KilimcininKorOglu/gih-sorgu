@@ -1268,6 +1268,22 @@ func formatDuration(d time.Duration) string {
 // .ENV FILE PARSER
 // ============================================================================
 
+// envFileVariables are the only variables that a .env file can set, in upper
+// case. The file can come from a directory of somebody else, and other names
+// reach further than the settings of this program: LD_PRELOAD runs code in a
+// child process, SSL_CERT_FILE replaces the certificates that protect the API
+// key.
+var envFileVariables = map[string]bool{
+	"GEMINI_API_KEY":    true,
+	"GEMINI_MODEL":      true,
+	"GEMINI_MAX_TOKENS": true,
+	"USER_AGENT":        true,
+	"RATE_LIMIT_DELAY":  true,
+	"HTTPS_PROXY":       true,
+	"HTTP_PROXY":        true,
+	"NO_PROXY":          true,
+}
+
 // loadEnvFileAt loads environment variables from the .env file at envPath
 func loadEnvFileAt(envPath string) (err error) {
 	file, err := os.Open(envPath) // #nosec G304 -- user-supplied .env path is expected CLI input
@@ -1323,6 +1339,9 @@ func parseEnvLine(line string) (key, value, problem string) {
 	key = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawKey), "export "))
 	if key == "" {
 		return "", "", "boş anahtarlı satır"
+	}
+	if !envFileVariables[strings.ToUpper(key)] {
+		return "", "", fmt.Sprintf("desteklenmeyen değişken %q", key)
 	}
 	return key, unquote(strings.TrimSpace(rawValue)), ""
 }

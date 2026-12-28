@@ -201,10 +201,10 @@ func TestLoadEnvFileAt(t *testing.T) {
 	envPath := filepath.Join(dir, ".env")
 	content := strings.Join([]string{
 		"# ignored",
-		"GIH_TEST_API_KEY=from-file",
-		"GIH_TEST_QUOTED=\"quoted value\"",
-		"GIH_TEST_EXISTING=from-file",
-		"export GIH_TEST_EXPORT=export-value",
+		"GEMINI_API_KEY=from-file",
+		"USER_AGENT=\"quoted value\"",
+		"GEMINI_MODEL=from-file",
+		"export RATE_LIMIT_DELAY=250",
 		"malformed",
 		"",
 	}, "\n")
@@ -213,26 +213,72 @@ func TestLoadEnvFileAt(t *testing.T) {
 		t.Fatalf("write env file: %v", err)
 	}
 
-	t.Setenv("GIH_TEST_API_KEY", "")
-	t.Setenv("GIH_TEST_QUOTED", "")
-	t.Setenv("GIH_TEST_EXISTING", "from-system")
-	t.Setenv("GIH_TEST_EXPORT", "")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("USER_AGENT", "")
+	t.Setenv("GEMINI_MODEL", "from-system")
+	t.Setenv("RATE_LIMIT_DELAY", "")
 
 	if err := loadEnvFileAt(envPath); err != nil {
 		t.Fatalf("loadEnvFileAt returned error: %v", err)
 	}
 
-	if got := os.Getenv("GIH_TEST_API_KEY"); got != "from-file" {
-		t.Fatalf("GIH_TEST_API_KEY = %q, want from-file", got)
+	if got := os.Getenv("GEMINI_API_KEY"); got != "from-file" {
+		t.Fatalf("GEMINI_API_KEY = %q, want from-file", got)
 	}
-	if got := os.Getenv("GIH_TEST_QUOTED"); got != "quoted value" {
-		t.Fatalf("GIH_TEST_QUOTED = %q, want quoted value", got)
+	if got := os.Getenv("USER_AGENT"); got != "quoted value" {
+		t.Fatalf("USER_AGENT = %q, want quoted value", got)
 	}
-	if got := os.Getenv("GIH_TEST_EXISTING"); got != "from-system" {
-		t.Fatalf("GIH_TEST_EXISTING = %q, want from-system", got)
+	if got := os.Getenv("GEMINI_MODEL"); got != "from-system" {
+		t.Fatalf("GEMINI_MODEL = %q, want from-system", got)
 	}
-	if got := os.Getenv("GIH_TEST_EXPORT"); got != "export-value" {
-		t.Fatalf("GIH_TEST_EXPORT = %q, want export-value", got)
+	if got := os.Getenv("RATE_LIMIT_DELAY"); got != "250" {
+		t.Fatalf("RATE_LIMIT_DELAY = %q, want 250", got)
+	}
+}
+
+// The .env file of a directory from somebody else must not reach the loader of
+// a child process or the certificates that protect the API key.
+func TestEnvFileSetsOnlyDocumentedVariables(t *testing.T) {
+	tests := map[string]bool{
+		"GEMINI_API_KEY":        true,
+		"GEMINI_MODEL":          true,
+		"GEMINI_MAX_TOKENS":     true,
+		"USER_AGENT":            true,
+		"RATE_LIMIT_DELAY":      true,
+		"HTTPS_PROXY":           true,
+		"HTTP_PROXY":            true,
+		"NO_PROXY":              true,
+		"https_proxy":           true,
+		"http_proxy":            true,
+		"no_proxy":              true,
+		"LD_PRELOAD":            false,
+		"DYLD_INSERT_LIBRARIES": false,
+		"SSL_CERT_FILE":         false,
+		"SSL_CERT_DIR":          false,
+		"REQUEST_METHOD":        false,
+		"GEMINI_API_KEY_OLD":    false,
+	}
+	for name, allowed := range tests {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			t.Setenv(name, "")
+			writeFile(t, ".env", name+"=from-file\n")
+			_, stderr := captureOutput(t, func() {
+				if err := loadEnvFileAt(".env"); err != nil {
+					t.Errorf("loadEnvFileAt: %v", err)
+				}
+			})
+			want := ""
+			if allowed {
+				want = "from-file"
+			}
+			if got := os.Getenv(name); got != want {
+				t.Errorf("%s = %q, want %q", name, got, want)
+			}
+			if warned := strings.Contains(stderr, name); warned == allowed || strings.Contains(stderr, "from-file") {
+				t.Errorf("stderr = %q, want a warning only for a refused name and never the value", stderr)
+			}
+		})
 	}
 }
 
@@ -902,23 +948,24 @@ func TestLoadEnvFileAtEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("key the OS rejects is an error", func(t *testing.T) {
+	t.Run("value the OS rejects is an error", func(t *testing.T) {
 		envPath := filepath.Join(t.TempDir(), ".env")
-		if err := os.WriteFile(envPath, []byte("GIH_TEST_BAD\x00KEY=value\n"), 0600); err != nil {
+		if err := os.WriteFile(envPath, []byte("USER_AGENT=bad\x00value\n"), 0600); err != nil {
 			t.Fatalf("write env file: %v", err)
 		}
+		t.Setenv("USER_AGENT", "")
 		if err := loadEnvFileAt(envPath); err == nil {
-			t.Fatalf("loadEnvFileAt returned nil, want the os.Setenv error for a key with a NUL byte")
+			t.Fatalf("loadEnvFileAt returned nil, want the os.Setenv error for a value with a NUL byte")
 		}
 	})
 
 	t.Run("quotes, spaces and empty keys", func(t *testing.T) {
 		envPath := filepath.Join(t.TempDir(), ".env")
-		content := "GIH_TEST_SINGLE='single value'\n=orphan\n  GIH_TEST_SPACED  =  spaced  \nGIH_TEST_EQ=a=b\n"
+		content := "USER_AGENT='single value'\n=orphan\n  GEMINI_MODEL  =  spaced  \nGEMINI_API_KEY=a=b\n"
 		if err := os.WriteFile(envPath, []byte(content), 0600); err != nil {
 			t.Fatalf("write env file: %v", err)
 		}
-		want := map[string]string{"GIH_TEST_SINGLE": "single value", "GIH_TEST_SPACED": "spaced", "GIH_TEST_EQ": "a=b"}
+		want := map[string]string{"USER_AGENT": "single value", "GEMINI_MODEL": "spaced", "GEMINI_API_KEY": "a=b"}
 		for key := range want {
 			t.Setenv(key, "")
 		}
