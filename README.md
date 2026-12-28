@@ -375,6 +375,7 @@ Toplu sorguda birden fazla domain hata alırsa son hatanın kodu döner. Okunama
 |---------------------|---------------------------------------------------------------|
 | `make build`        | Mevcut platform için derler                                   |
 | `make build-all`    | Altı platform için `dist/` dizinine derler                    |
+| `make licenses`     | Kütüphanelerin lisans metinlerini `dist/` dizininde toplar    |
 | `make run`          | Derler ve TUI'yi başlatır                                     |
 | `make lint`         | `go fmt`, `go vet` ve `make cyclo` çalıştırır                 |
 | `make cyclo`        | Cyclomatic complexity değeri 10'u aşan fonksiyonda hata verir |
@@ -389,4 +390,4 @@ Katkı göndermeden önce `make lint` ve `make test` komutlarının hatasız bit
 
 ## Lisans
 
-Bu proje [MIT lisansı](LICENSE) ile dağıtılır.
+Bu proje [MIT lisansı](LICENSE) ile dağıtılır. Binary'lerin içindeki Go kütüphanelerinin lisans metinleri, 1.2.0'dan sonraki sürümlerde release dosyaları arasındaki `THIRD_PARTY_LICENSES.txt` dosyasındadır.
