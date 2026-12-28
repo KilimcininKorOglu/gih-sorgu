@@ -2169,55 +2169,113 @@ func run() int {
 
 	// Parse arguments
 	args := parseArgs()
-
-	// Handle --version
-	if args.ShowVersion {
-		fmt.Printf("Güvenli İnternet Sorgu Aracı v%s (%s)\n", Version, BuildCommit)
-		if BuildTime != "unknown" {
-			fmt.Printf("Derleme: %s\n", BuildTime)
-		}
-		return ExitSuccess
-	}
-
-	// Handle --help
-	if args.ShowHelp {
-		showHelp()
-		return ExitSuccess
-	}
-
-	// Handle parse errors
-	if args.Error != "" {
-		fmt.Fprintf(os.Stderr, "❌ %s\n", args.Error)
-		return ExitInvalidArgs
+	if exitCode, done := handleInfoArgs(args); done {
+		return exitCode
 	}
 
 	// No arguments = TUI mode
 	if len(args.Domains) == 0 && args.ListFile == "" {
-		// Load config for TUI
-		cfg, err := loadConfig()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "❌ %s\n", err)
-			printAPIKeyHelp()
-			fmt.Println()
-			fmt.Print("   Çıkmak için Enter'a basın...")
-			waitForEnter()
-			return ExitConfigError
-		}
-
-		if err := runTUI(cfg); err != nil {
-			fmt.Fprintf(os.Stderr, "❌ TUI hatası: %s\n", err)
-			fmt.Println()
-			fmt.Print("Çıkmak için Enter'a basın...")
-			waitForEnter()
-			return ExitGeneralError
-		}
-		return ExitSuccess
+		return runTUIMode()
 	}
 
 	// Set JSON output mode; keep stdout clean for JSON by routing logs to stderr
 	jsonOutputMode = args.JSONOutput
 	logsToStderr = args.JSONOutput
+	return runQueries(args)
+}
 
+// handleInfoArgs handles --version, --help and argument errors. done reports
+// that the program must exit with exitCode.
+func handleInfoArgs(args *CLIArgs) (exitCode int, done bool) {
+	switch {
+	case args.ShowVersion:
+		fmt.Printf("Güvenli İnternet Sorgu Aracı v%s (%s)\n", Version, BuildCommit)
+		if BuildTime != "unknown" {
+			fmt.Printf("Derleme: %s\n", BuildTime)
+		}
+		return ExitSuccess, true
+	case args.ShowHelp:
+		showHelp()
+		return ExitSuccess, true
+	case args.Error != "":
+		fmt.Fprintf(os.Stderr, "❌ %s\n", args.Error)
+		return ExitInvalidArgs, true
+	}
+	return ExitSuccess, false
+}
+
+// runTUIMode runs the interactive mode and returns the exit code.
+func runTUIMode() int {
+	cfg, err := loadConfig()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ %s\n", err)
+		printAPIKeyHelp()
+		fmt.Println()
+		fmt.Print("   Çıkmak için Enter'a basın...")
+		waitForEnter()
+		return ExitConfigError
+	}
+
+	if err := runTUI(cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "❌ TUI hatası: %s\n", err)
+		fmt.Println()
+		fmt.Print("Çıkmak için Enter'a basın...")
+		waitForEnter()
+		return ExitGeneralError
+	}
+	return ExitSuccess
+}
+
+// runQueries runs the headless mode for the given domains and returns the exit
+// code.
+func runQueries(args *CLIArgs) int {
+	validDomains, ok := collectDomains(args)
+	if !ok {
+		return ExitInvalidArgs
+	}
+
+	// Load checkpoint for resume
+	progressFile := progressFileName(args.ListFile)
+	progress := &BatchProgress{
+		Domains: make([]string, 0, len(validDomains)),
+		Results: make([]*QueryResult, 0, len(validDomains)),
+	}
+	if args.Resume {
+		if loaded, err := loadBatchProgress(progressFile); err == nil {
+			progress = loaded
+			validDomains = remainingDomains(validDomains, progress)
+		}
+	}
+
+	cfg, err := loadConfig()
+	if err != nil {
+		if jsonOutputMode {
+			outputJSONError(nil, err.Error(), ErrorCodeConfigError)
+		} else {
+			fmt.Fprintf(os.Stderr, "❌ %s\n", err)
+			printAPIKeyHelp()
+		}
+		return ExitConfigError
+	}
+	printBatchHeader(cfg, validDomains)
+
+	// Setup signal handling for graceful shutdown
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	runner := &batchRunner{cfg: cfg, progressFile: progressFile, progress: progress}
+	if !runner.runAll(ctx, validDomains) {
+		return ExitSuccess
+	}
+	if !jsonOutputMode && len(validDomains) > 1 {
+		printSummary(runner.results, len(validDomains))
+	}
+	return runner.exitCode
+}
+
+// collectDomains returns the valid domains of the arguments and the list file.
+// It reports an unreadable list or an empty result itself and returns false.
+func collectDomains(args *CLIArgs) ([]string, bool) {
 	// Load domains from file if specified
 	if args.ListFile != "" {
 		fileDomains, err := loadDomainsFromFile(args.ListFile)
@@ -2227,15 +2285,29 @@ func run() int {
 			} else {
 				fmt.Fprintf(os.Stderr, "❌ %s\n", err)
 			}
-			return ExitInvalidArgs
+			return nil, false
 		}
 		args.Domains = append(args.Domains, fileDomains...)
 	}
 
-	// Validate domains, skipping duplicates (case-insensitive)
+	validDomains := filterDomains(args.Domains)
+	if len(validDomains) == 0 {
+		if jsonOutputMode {
+			outputJSONError(nil, "Geçerli domain bulunamadı", ErrorCodeInvalidArgs)
+		} else {
+			fmt.Fprintln(os.Stderr, "❌ Geçerli domain bulunamadı!")
+		}
+		return nil, false
+	}
+	return validDomains, true
+}
+
+// filterDomains drops invalid domains with a warning and skips duplicates
+// (case-insensitive).
+func filterDomains(domains []string) []string {
 	var validDomains []string
-	seenDomains := make(map[string]bool, len(args.Domains))
-	for _, d := range args.Domains {
+	seenDomains := make(map[string]bool, len(domains))
+	for _, d := range domains {
 		if verr := validateDomain(d); verr != nil {
 			if jsonOutputMode {
 				log("Geçersiz domain atlandı (%s): %s\n", d, verr)
@@ -2251,59 +2323,29 @@ func run() int {
 		seenDomains[key] = true
 		validDomains = append(validDomains, d)
 	}
+	return validDomains
+}
 
-	if len(validDomains) == 0 {
-		if jsonOutputMode {
-			outputJSONError(nil, "Geçerli domain bulunamadı", ErrorCodeInvalidArgs)
-		} else {
-			fmt.Fprintln(os.Stderr, "❌ Geçerli domain bulunamadı!")
-		}
-		return ExitInvalidArgs
+// remainingDomains returns the domains that progress does not hold yet.
+func remainingDomains(domains []string, progress *BatchProgress) []string {
+	completed := make(map[string]bool, len(progress.Domains))
+	for _, d := range progress.Domains {
+		completed[d] = true
 	}
-
-	// Load checkpoint for resume
-	progressFile := progressFileName(args.ListFile)
-	var progress *BatchProgress
-	if args.Resume {
-		loaded, err := loadBatchProgress(progressFile)
-		if err == nil {
-			progress = loaded
-			completed := make(map[string]bool, len(progress.Domains))
-			for _, d := range progress.Domains {
-				completed[d] = true
-			}
-			var remaining []string
-			for _, d := range validDomains {
-				if !completed[d] {
-					remaining = append(remaining, d)
-				}
-			}
-			if !jsonOutputMode {
-				fmt.Fprintf(os.Stderr, "📂 Resume: %d/%d domain önceden tamamlanmış, %d kaldı\n", len(progress.Domains), len(validDomains), len(remaining))
-			}
-			validDomains = remaining
+	var remaining []string
+	for _, d := range domains {
+		if !completed[d] {
+			remaining = append(remaining, d)
 		}
 	}
-	if progress == nil {
-		progress = &BatchProgress{
-			Domains: make([]string, 0, len(validDomains)),
-			Results: make([]*QueryResult, 0, len(validDomains)),
-		}
+	if !jsonOutputMode {
+		fmt.Fprintf(os.Stderr, "📂 Resume: %d/%d domain önceden tamamlanmış, %d kaldı\n", len(progress.Domains), len(domains), len(remaining))
 	}
+	return remaining
+}
 
-	// Load config
-	cfg, err := loadConfig()
-	if err != nil {
-		if jsonOutputMode {
-			outputJSONError(nil, err.Error(), ErrorCodeConfigError)
-		} else {
-			fmt.Fprintf(os.Stderr, "❌ %s\n", err)
-			printAPIKeyHelp()
-		}
-		return ExitConfigError
-	}
-
-	// Print header
+// printBatchHeader logs the banner, the domains and the active settings.
+func printBatchHeader(cfg *Config, validDomains []string) {
 	logln(`
 ╔════════════════════════════════════════════════════════════╗
 ║     Güvenli İnternet Hizmeti (GİH) Sorgu Aracı             ║
@@ -2313,184 +2355,168 @@ func run() int {
 	log("📋 Sorgulanacak %d site: %s\n", len(validDomains), strings.Join(validDomains, ", "))
 	log("🤖 Model: %s | Max token: %d | Bekleme: %dms\n", cfg.GeminiModel, cfg.GeminiMaxTokens, cfg.RateLimitDelay)
 	log("🌐 User-Agent: %s\n\n", cfg.UserAgent)
+}
 
-	// Setup signal handling for graceful shutdown
-	ctx, cancel := context.WithCancel(context.Background())
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(sigChan)
-	defer cancel()
+// maxConsecutiveGeminiFailures is the number of failed domains in a row after
+// which a batch stops.
+const maxConsecutiveGeminiFailures = 5
 
-	go func() {
-		<-sigChan
-		cancel()
-	}()
+// batchRunner queries domains one after another and keeps the state they share.
+type batchRunner struct {
+	cfg            *Config
+	progressFile   string
+	progress       *BatchProgress
+	session        *SessionCache // nil makes the next attempt open a new session
+	results        []*QueryResult
+	exitCode       int
+	geminiFailures int // failed domains in a row because of Gemini
+}
 
-	// Query domains
-	var results []*QueryResult
-	var sharedSession *SessionCache
-	lastExitCode := ExitSuccess
-	consecutiveGeminiFailures := 0
-	const maxConsecutiveGeminiFailures = 5
-
-	for i, domain := range validDomains {
-		select {
-		case <-ctx.Done():
+// runAll queries the domains in order. It returns false when ctx was cancelled
+// before the last domain started.
+func (b *batchRunner) runAll(ctx context.Context, domains []string) bool {
+	for i, domain := range domains {
+		if ctx.Err() != nil {
 			if !jsonOutputMode {
-				fmt.Fprintf(os.Stderr, "\n⚠️ İptal edildi. %d/%d site tamamlandı.\n", i, len(validDomains))
+				fmt.Fprintf(os.Stderr, "\n⚠️ İptal edildi. %d/%d site tamamlandı.\n", i, len(domains))
 			}
-			return ExitSuccess
-		default:
+			return false
 		}
 
-		if len(validDomains) > 1 {
-			log("\n[%d/%d] %s\n", i+1, len(validDomains), domain)
+		if len(domains) > 1 {
+			log("\n[%d/%d] %s\n", i+1, len(domains), domain)
 		}
-
-		var result *QueryResult
-		var queryDuration time.Duration
-		var lastErr error
-		startTime := time.Now()
-
-		for retry := range MaxRetries {
-			// Get CAPTCHA
-			captchaResult, err := getCaptcha(cfg, sharedSession)
-			if err != nil {
-				lastErr = err
-				fmt.Fprintf(os.Stderr, "❌ CAPTCHA hatası: %s\n", err)
-				sharedSession = nil
-				if retry < MaxRetries-1 {
-					logln("🔄 Yeniden deneniyor...")
-					time.Sleep(calculateRetryDelay(retry))
-				}
-				continue
-			}
-			sharedSession = &SessionCache{Cookies: captchaResult.Cookies, LastUpdate: time.Now()}
-
-			// Solve CAPTCHA
-			captchaCode, err := solveCaptchaWithGemini(captchaResult.ImageBuffer, cfg)
-			if err != nil {
-				lastErr = err
-				fmt.Fprintf(os.Stderr, "❌ CAPTCHA çözülemedi: %s\n", err)
-				if isPermanentError(err) {
-					break
-				}
-				if retry < MaxRetries-1 {
-					delay := RetryDelay
-					if rae, ok := errors.AsType[*RetryAfterError](err); ok {
-						delay = rae.RetryAfter
-					}
-					log("🔄 Yeniden deneniyor (%d/%d)...\n", retry+1, MaxRetries)
-					time.Sleep(delay)
-				}
-				continue
-			}
-
-			// Query domain
-			html, err := sorgulaSite(domain, captchaCode, sharedSession.Cookies, cfg)
-			if err != nil {
-				lastErr = err
-				fmt.Fprintf(os.Stderr, "❌ Sorgu hatası: %s\n", err)
-				sharedSession = nil
-				if retry < MaxRetries-1 {
-					logln("🔄 Yeniden deneniyor...")
-					time.Sleep(calculateRetryDelay(retry))
-				}
-				continue
-			}
-
-			// Check for CAPTCHA error
-			if isCaptchaError(html) {
-				lastErr = fmt.Errorf("CAPTCHA kodu hatalı")
-				logln("⚠️ CAPTCHA kodu hatalı!")
-				sharedSession = nil
-				if retry < MaxRetries-1 {
-					log("🔄 Yeni CAPTCHA ile deneniyor (%d/%d)...\n", retry+1, MaxRetries)
-					time.Sleep(calculateRetryDelay(retry))
-				}
-				continue
-			}
-
-			// Success
-			queryDuration = time.Since(startTime)
-			result = parseHTML(html, domain)
-			lastErr = nil
-			break
-		}
-
-		// Handle result
-		if result != nil {
-			results = append(results, result)
-			progress.Domains = append(progress.Domains, domain)
-			progress.Results = append(progress.Results, result)
-			if err := saveBatchProgress(progressFile, progress); err != nil {
-				logln("⚠️ İlerleme kaydedilemedi")
-			}
-			if jsonOutputMode {
-				outputJSON(result, queryDuration)
-			} else {
-				printResult(result, queryDuration)
-			}
-		} else {
-			if jsonOutputMode {
-				outputJSONError(&domain, lastErr.Error(), classifyError(lastErr))
-			} else {
-				fmt.Fprintf(os.Stderr, "❌ %s sorgulanırken hata: %s\n", domain, lastErr)
-			}
-			errMsg := lastErr.Error()
-			if strings.Contains(errMsg, "Gemini API") {
-				lastExitCode = ExitAPIError
-				consecutiveGeminiFailures++
-				if consecutiveGeminiFailures >= maxConsecutiveGeminiFailures {
-					fmt.Fprintf(os.Stderr, "\n⛔ Gemini API art arda %d kez başarısız oldu, toplu sorgu durduruldu.\n", consecutiveGeminiFailures)
-					lastExitCode = ExitAPIError
-					break
-				}
-			} else {
-				lastExitCode = ExitNetworkError
-			}
-		}
-
-		// Reset circuit breaker on success
-		if result != nil {
-			consecutiveGeminiFailures = 0
+		if !b.queryDomain(domain) {
+			return true
 		}
 
 		// Rate limiting
-		if i < len(validDomains)-1 && cfg.RateLimitDelay > 0 {
-			time.Sleep(time.Duration(cfg.RateLimitDelay) * time.Millisecond)
+		if i < len(domains)-1 && b.cfg.RateLimitDelay > 0 {
+			time.Sleep(time.Duration(b.cfg.RateLimitDelay) * time.Millisecond)
+		}
+	}
+	return true
+}
+
+// queryDomain queries one domain and reports the outcome. It returns false when
+// the batch must stop.
+func (b *batchRunner) queryDomain(domain string) bool {
+	startTime := time.Now()
+	html, err := queryWithRetries(func(retry int) (string, *attemptFailure) {
+		return b.attempt(domain, retry)
+	})
+	if err != nil {
+		return b.recordFailure(domain, err)
+	}
+	queryDuration := time.Since(startTime)
+	b.recordResult(domain, parseHTML(html, domain), queryDuration)
+	return true
+}
+
+// attempt runs one CAPTCHA, solve and query round. A Gemini failure keeps the
+// session; every other failure drops it.
+func (b *batchRunner) attempt(domain string, retry int) (string, *attemptFailure) {
+	captchaResult, err := getCaptcha(b.cfg, b.session)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ CAPTCHA hatası: %s\n", err)
+		b.session = nil
+		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry), retryLog: "🔄 Yeniden deneniyor..."}
+	}
+	b.session = &SessionCache{Cookies: captchaResult.Cookies, LastUpdate: time.Now()}
+
+	captchaCode, err := solveCaptchaWithGemini(captchaResult.ImageBuffer, b.cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ CAPTCHA çözülemedi: %s\n", err)
+		return "", &attemptFailure{
+			err:       err,
+			permanent: isPermanentError(err),
+			delay:     geminiRetryDelay(err),
+			retryLog:  fmt.Sprintf("🔄 Yeniden deneniyor (%d/%d)...", retry+1, MaxRetries),
 		}
 	}
 
-	// Print summary for multiple domains
-	if !jsonOutputMode && len(validDomains) > 1 {
-		fmt.Println("\n📊 ÖZET")
-		fmt.Println(strings.Repeat("═", 60))
+	html, err := sorgulaSite(domain, captchaCode, b.session.Cookies, b.cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "❌ Sorgu hatası: %s\n", err)
+		b.session = nil
+		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry), retryLog: "🔄 Yeniden deneniyor..."}
+	}
+	if isCaptchaError(html) {
+		logln("⚠️ CAPTCHA kodu hatalı!")
+		b.session = nil
+		return "", &attemptFailure{
+			err:      fmt.Errorf("CAPTCHA kodu hatalı"),
+			delay:    calculateRetryDelay(retry),
+			retryLog: fmt.Sprintf("🔄 Yeni CAPTCHA ile deneniyor (%d/%d)...", retry+1, MaxRetries),
+		}
+	}
+	return html, nil
+}
 
-		blocked := 0
-		accessible := 0
-		unknown := 0
-		for _, r := range results {
-			if !r.Parsed {
-				unknown++
-			} else if r.EngelliMi {
-				blocked++
-			} else {
-				accessible++
-			}
-		}
-		failed := len(validDomains) - len(results)
+// recordResult saves and prints the result of a domain.
+func (b *batchRunner) recordResult(domain string, result *QueryResult, queryDuration time.Duration) {
+	b.geminiFailures = 0
+	b.results = append(b.results, result)
+	b.progress.Domains = append(b.progress.Domains, domain)
+	b.progress.Results = append(b.progress.Results, result)
+	if err := saveBatchProgress(b.progressFile, b.progress); err != nil {
+		logln("⚠️ İlerleme kaydedilemedi")
+	}
+	if jsonOutputMode {
+		outputJSON(result, queryDuration)
+	} else {
+		printResult(result, queryDuration)
+	}
+}
 
-		fmt.Printf("   🚫 Engelli: %d\n", blocked)
-		fmt.Printf("   ✅ Erişilebilir: %d\n", accessible)
-		if unknown > 0 {
-			fmt.Printf("   ⚠️  Bilinmiyor: %d\n", unknown)
-		}
-		if failed > 0 {
-			fmt.Printf("   ❓ Hatalı: %d\n", failed)
-		}
-		fmt.Println(strings.Repeat("═", 60))
+// recordFailure prints the error of a domain and sets the exit code. It returns
+// false when too many domains in a row failed because of Gemini.
+func (b *batchRunner) recordFailure(domain string, err error) bool {
+	if jsonOutputMode {
+		outputJSONError(&domain, err.Error(), classifyError(err))
+	} else {
+		fmt.Fprintf(os.Stderr, "❌ %s sorgulanırken hata: %s\n", domain, err)
 	}
 
-	return lastExitCode
+	if !strings.Contains(err.Error(), "Gemini API") {
+		b.exitCode = ExitNetworkError
+		return true
+	}
+	b.exitCode = ExitAPIError
+	b.geminiFailures++
+	if b.geminiFailures < maxConsecutiveGeminiFailures {
+		return true
+	}
+	fmt.Fprintf(os.Stderr, "\n⛔ Gemini API art arda %d kez başarısız oldu, toplu sorgu durduruldu.\n", b.geminiFailures)
+	return false
+}
+
+// printSummary prints the result counts of a batch with total domains.
+func printSummary(results []*QueryResult, total int) {
+	fmt.Println("\n📊 ÖZET")
+	fmt.Println(strings.Repeat("═", 60))
+
+	blocked := 0
+	accessible := 0
+	unknown := 0
+	for _, r := range results {
+		if !r.Parsed {
+			unknown++
+		} else if r.EngelliMi {
+			blocked++
+		} else {
+			accessible++
+		}
+	}
+	failed := total - len(results)
+
+	fmt.Printf("   🚫 Engelli: %d\n", blocked)
+	fmt.Printf("   ✅ Erişilebilir: %d\n", accessible)
+	if unknown > 0 {
+		fmt.Printf("   ⚠️  Bilinmiyor: %d\n", unknown)
+	}
+	if failed > 0 {
+		fmt.Printf("   ❓ Hatalı: %d\n", failed)
+	}
+	fmt.Println(strings.Repeat("═", 60))
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1092,6 +1093,30 @@ func TestRunResumeSkipsCompletedDomains(t *testing.T) {
 	}
 	if got := strings.Join(bp.Domains, ","); got != "example.com,example.org" {
 		t.Fatalf("progress domains = %q, want both domains", got)
+	}
+}
+
+func TestBatchStopsBeforeNextDomainWhenCancelled(t *testing.T) {
+	isolate(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	runner := &batchRunner{cfg: testConfig(), progressFile: "progress.json", progress: &BatchProgress{}}
+
+	finished := true
+	_, stderr := captureOutput(t, func() {
+		finished = runner.runAll(ctx, []string{"example.com", "example.org"})
+	})
+	if finished {
+		t.Fatal("runAll reported a finished batch after cancellation")
+	}
+	if !strings.Contains(stderr, "0/2") {
+		t.Fatalf("stderr = %q, want the completed count 0/2", stderr)
+	}
+	if len(runner.results) != 0 || len(runner.progress.Domains) != 0 {
+		t.Fatalf("cancelled batch recorded results %v and progress %v", runner.results, runner.progress.Domains)
+	}
+	if _, err := os.Stat("progress.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("progress file stat error = %v, want not exist", err)
 	}
 }
 
