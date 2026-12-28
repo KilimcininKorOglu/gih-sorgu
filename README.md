@@ -187,6 +187,7 @@ Yanıt ayrıştırılamazsa durum `⚠️ Durum: BİLİNMİYOR` olarak gösteril
   "aileProfili": "engelli",
   "cocukProfili": "engelli",
   "engelliMi": true,
+  "incelenmemis": false,
   "parsed": true,
   "mesaj": "Bu alan adı aile ve çocuk profilinde görüntülenememektedir.",
   "engelTarihi": "2024-10-20 22:34:15"
@@ -195,6 +196,7 @@ Yanıt ayrıştırılamazsa durum `⚠️ Durum: BİLİNMİYOR` olarak gösteril
 
 - `queryDuration` milisaniye cinsindendir.
 - `aileProfili` ve `cocukProfili` alanları `engelli` ya da `erisim` değerini alır.
+- `incelenmemis: true` domain'in GİH tarafından henüz incelenmediğini gösterir. Bu domainler çocuk profilinde kapalıdır, bu yüzden `engelliMi` alanı yine `true` olur. Metin çıktısında ve TUI'de `Engelli (henüz incelenmemiş)` yazar.
 - `parsed: false` yanıtın ayrıştırılamadığını gösterir.
 
 ### JSON Hata Çıktısı (`--json`)

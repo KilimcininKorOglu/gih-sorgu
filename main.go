@@ -137,6 +137,7 @@ type QueryResult struct {
 	AileProfili  string  `json:"aileProfili"`
 	CocukProfili string  `json:"cocukProfili"`
 	EngelliMi    bool    `json:"engelliMi"`
+	Incelenmemis bool    `json:"incelenmemis"` // closed only because nobody reviewed the domain yet
 	Parsed       bool    `json:"parsed"`
 	Mesaj        *string `json:"mesaj,omitempty"`
 	EngelTarihi  *string `json:"engelTarihi,omitempty"`
@@ -257,6 +258,7 @@ type JSONOutput struct {
 	AileProfili            string  `json:"aileProfili"`
 	CocukProfili           string  `json:"cocukProfili"`
 	EngelliMi              bool    `json:"engelliMi"`
+	Incelenmemis           bool    `json:"incelenmemis"`
 	Parsed                 bool    `json:"parsed"`
 	Mesaj                  *string `json:"mesaj,omitempty"`
 	EngelTarihi            *string `json:"engelTarihi,omitempty"`
@@ -293,7 +295,7 @@ var (
 	// Regex patterns for HTML parsing
 	csrfTokenRegex   = regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)
 	formErrorRegex   = regexp.MustCompile(`<div class="alert alert-danger" role="alert"><ul[^>]*><li>([^<]+)</li>`)
-	profileRegex     = regexp.MustCompile(`<span[^>]*>[^<]*(Erişilebilir|Erişilemez)\s*</span>`)
+	profileRegex     = regexp.MustCompile(`<span[^>]*>([^<]*)(Erişilebilir|Erişilemez)\s*</span>`)
 	mesajRegex       = regexp.MustCompile(`<div class="alert[^"]*"[^>]*>([^<]+)</div>`)
 	engelTarihiRegex = regexp.MustCompile(`görüntülenememektedir\.\s*\((\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\)`)
 )
@@ -1043,17 +1045,8 @@ func (m TUIModel) renderResult() string {
 		content.WriteString(blockedStyle.Render("🚫 Durum: ENGELLİ"))
 		content.WriteString("\n\n")
 
-		aileIcon := "✅"
-		if m.result.AileProfili == "engelli" {
-			aileIcon = "❌"
-		}
-		fmt.Fprintf(&content, "👨‍👩‍👧 Aile Profili: %s %s\n", aileIcon, profilDurum(m.result.AileProfili))
-
-		cocukIcon := "✅"
-		if m.result.CocukProfili == "engelli" {
-			cocukIcon = "❌"
-		}
-		fmt.Fprintf(&content, "👶 Çocuk Profili: %s %s\n", cocukIcon, profilDurum(m.result.CocukProfili))
+		fmt.Fprintf(&content, "👨‍👩‍👧 Aile Profili: %s\n", profileText(m.result.AileProfili))
+		fmt.Fprintf(&content, "👶 Çocuk Profili: %s\n", childProfileText(m.result))
 
 		if m.result.EngelTarihi != nil {
 			fmt.Fprintf(&content, "\n📅 Engel Tarihi: %s", *m.result.EngelTarihi)
@@ -1071,6 +1064,25 @@ func (m TUIModel) renderResult() string {
 	}
 
 	return resultBoxStyle.Render(content.String())
+}
+
+// profileText returns the icon and the text of a profile status.
+func profileText(status string) string {
+	icon := "✅"
+	if status == "engelli" {
+		icon = "❌"
+	}
+	return icon + " " + profilDurum(status)
+}
+
+// childProfileText is profileText for the child profile. It also tells when the
+// domain is closed only because nobody reviewed it yet.
+func childProfileText(result *QueryResult) string {
+	text := profileText(result.CocukProfili)
+	if result.Incelenmemis {
+		text += " (henüz incelenmemiş)"
+	}
+	return text
 }
 
 // profilDurum converts profile status to Turkish
@@ -2041,9 +2053,11 @@ func parseHTML(html, domain string) *QueryResult {
 
 	// The family profile is the first column, the child profile the second
 	result.Parsed = true
-	result.AileProfili = profileStatus(profiles[0][1])
-	result.CocukProfili = profileStatus(profiles[1][1])
+	result.AileProfili = profileStatus(profiles[0][2])
+	result.CocukProfili = profileStatus(profiles[1][2])
 	result.EngelliMi = result.AileProfili == "engelli" || result.CocukProfili == "engelli"
+	// A reviewed block has ✖ before the status, a domain without a review ⚠
+	result.Incelenmemis = strings.Contains(profiles[1][1], "⚠")
 	result.EngelTarihi = firstGroup(engelTarihiRegex, section)
 	result.Mesaj = firstGroup(mesajRegex, section)
 	return result
@@ -2090,17 +2104,8 @@ func printResult(result *QueryResult, duration time.Duration) {
 		fmt.Println("🚫 Durum: ENGELLİ")
 		fmt.Println(strings.Repeat("─", 60))
 
-		aileDurum := "✅ Erişilebilir"
-		if result.AileProfili == "engelli" {
-			aileDurum = "❌ Engelli"
-		}
-		fmt.Printf("👨‍👩‍👧 Aile Profili: %s\n", aileDurum)
-
-		cocukDurum := "✅ Erişilebilir"
-		if result.CocukProfili == "engelli" {
-			cocukDurum = "❌ Engelli"
-		}
-		fmt.Printf("👶 Çocuk Profili: %s\n", cocukDurum)
+		fmt.Printf("👨‍👩‍👧 Aile Profili: %s\n", profileText(result.AileProfili))
+		fmt.Printf("👶 Çocuk Profili: %s\n", childProfileText(result))
 
 		if result.EngelTarihi != nil {
 			fmt.Printf("📅 Engel Tarihi: %s\n", *result.EngelTarihi)
@@ -2135,6 +2140,7 @@ func outputJSON(result *QueryResult, duration time.Duration) {
 		AileProfili:            result.AileProfili,
 		CocukProfili:           result.CocukProfili,
 		EngelliMi:              result.EngelliMi,
+		Incelenmemis:           result.Incelenmemis,
 		Parsed:                 result.Parsed,
 		Mesaj:                  result.Mesaj,
 		EngelTarihi:            result.EngelTarihi,

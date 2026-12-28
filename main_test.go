@@ -1674,6 +1674,48 @@ func TestBatchStopsBeforeNextDomainWhenCancelled(t *testing.T) {
 	}
 }
 
+// The site marks a domain that nobody reviewed yet with ⚠ and a reviewed block
+// with ✖. Both are closed in the child profile.
+func TestRunShowsUnreviewedDomains(t *testing.T) {
+	unreviewed := resultHTML("✔ Erişilebilir", "⚠ Erişilemez", "info", "Bu alan adı aile profilinde görüntülenmektedir.")
+	tests := []struct {
+		name string
+		html string
+		want bool
+	}{
+		{"unreviewed", unreviewed, true},
+		{"blocked", blockedHTML, false},
+		{"accessible", accessibleHTML, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			site.queryHTML = func(string, int) string { return tt.html }
+			useFakeSite(t, site)
+
+			_, stdout, _ := runCLI(t, "--json", "example.com")
+			objects := decodeJSONStream(t, stdout)
+			if len(objects) != 1 || objects[0]["incelenmemis"] != tt.want {
+				t.Fatalf("stdout objects = %v, want incelenmemis %v", objects, tt.want)
+			}
+			if blocked := objects[0]["cocukProfili"] == "engelli"; objects[0]["engelliMi"] != blocked {
+				t.Fatalf("object = %v, want engelliMi unchanged", objects[0])
+			}
+
+			_, stdout, _ = runCLI(t, "example.com")
+			m := newTestModel()
+			m.state, m.result = stateResult, parseHTML(tt.html, "example.com")
+			for name, output := range map[string]string{"text": stdout, "TUI": m.View()} {
+				if got := strings.Contains(output, "Engelli (henüz incelenmemiş)"); got != tt.want {
+					t.Errorf("%s output names an unreviewed domain: %v, want %v\n%s", name, got, tt.want, output)
+				}
+			}
+		})
+	}
+}
+
 func TestRunTextSummaryCountsResults(t *testing.T) {
 	isolate(t)
 	site := newFakeSite()
