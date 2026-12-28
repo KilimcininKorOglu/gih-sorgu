@@ -1679,7 +1679,8 @@ func printConfigError(err error) {
 // requests would leave the machine without the proxy. The error does not hold
 // the address, because that can hold a password.
 func checkProxySettings() error {
-	for _, name := range []string{"https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"} {
+	// Windows ignores the case of the names, so the documented one comes first
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
 		if value := os.Getenv(name); value != "" && !isProxyAddress(value) {
 			return fmt.Errorf("%s geçerli bir proxy adresi değil (örn. http://proxy.example.com:8080), paroladaki özel karakterleri percent-encoding ile yazın (örn. # için %%23)", name)
 		}
