@@ -3495,6 +3495,30 @@ func finishQuery(t *testing.T, m TUIModel, domain, message string) TUIModel {
 	return m
 }
 
+// history.json comes from the current directory, so somebody else can have
+// written it.
+func TestHistorySkipsItemsWithoutAValidDomain(t *testing.T) {
+	isolate(t)
+	const items = `{"items":[
+		{"domain":"x\u001b]52;c;ZWNobw==\u0007\u001b[2J","timestamp":"2026-01-01T00:00:00Z"},
+		{"domain":"example.org\n","timestamp":"2026-01-01T00:00:00Z"},
+		{"domain":"example.com","timestamp":"2026-01-01T00:00:00Z"}]}`
+	if err := os.WriteFile(historyFileName, []byte(items), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewTUIModel(testConfig())
+	if len(m.history) != 1 || m.history[0].Domain != "example.com" {
+		t.Errorf("history = %+v, want only example.com", m.history)
+	}
+	if strings.Contains(m.render(), "]52;") {
+		t.Errorf("screen holds the control sequence:\n%q", m.render())
+	}
+	// A merge before a save reads the file again
+	if merged := mergeHistory(nil); len(merged) != 1 {
+		t.Errorf("merged history = %+v, want only example.com", merged)
+	}
+}
+
 func TestTUIKeepsHistoryOfAnotherInstance(t *testing.T) {
 	t.Chdir(t.TempDir())
 	first, second := newTestModel(), newTestModel()

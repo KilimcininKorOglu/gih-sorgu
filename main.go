@@ -462,6 +462,10 @@ func readHistoryFile(filename string) (hf HistoryFile, data []byte, err error) {
 	if err := json.Unmarshal(data, &hf); err != nil {
 		return hf, nil, fmt.Errorf("%s bozuk: %w", filename, err)
 	}
+	// The file can come from somebody else, and the TUI shows the domains
+	hf.Items = slices.DeleteFunc(hf.Items, func(item HistoryItem) bool {
+		return validateDomain(item.Domain) != nil || strings.TrimSpace(item.Domain) != item.Domain
+	})
 	// Convert DurationMs back to duration
 	for i := range hf.Items {
 		hf.Items[i].duration = time.Duration(hf.Items[i].DurationMs) * time.Millisecond
