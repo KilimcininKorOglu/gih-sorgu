@@ -398,31 +398,44 @@ func saveHistory(items []HistoryItem) error {
 		return err
 	}
 
-	// Create backup of existing file before overwrite
-	if _, err := os.Stat(historyFileName); err == nil {
-		backupFile := historyFileName + ".bak"
-		src, err := os.Open(historyFileName)
-		if err != nil {
-			logln("⚠️ Backup oluşturulamadı")
-		} else {
-			defer func() { _ = src.Close() }()
-			dst, err := os.Create(backupFile)
-			if err != nil {
-				logln("⚠️ Backup oluşturulamadı")
-			} else {
-				defer func() { _ = dst.Close() }()
-				if _, err := io.Copy(dst, src); err != nil {
-					logln("⚠️ Backup oluşturulamadı")
-				}
-			}
-		}
+	// A failed backup does not stop the save
+	if err := backupHistory(); err != nil {
+		log("⚠️ Backup oluşturulamadı: %s\n", err)
 	}
+	return writeFileAtomic(historyFileName, data)
+}
 
-	tmpFile := historyFileName + ".tmp"
-	if err := os.WriteFile(tmpFile, data, 0600); err != nil {
+// backupHistory copies an existing history.json to history.json.bak
+func backupHistory() error {
+	data, err := os.ReadFile(historyFileName)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmpFile, historyFileName)
+	return writeFileAtomic(historyFileName+".bak", data)
+}
+
+// writeFileAtomic writes data to a synced temp file and renames it over
+// filename, so a failed write leaves the old content in place.
+func writeFileAtomic(filename string, data []byte) (err error) {
+	tmpFile := filename + ".tmp"
+	file, err := os.OpenFile(tmpFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600) // #nosec G304 -- callers pass constant history file names
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.Remove(tmpFile))
+		}
+	}()
+
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmpFile, filename)
 }
 
 // loadBatchProgress reads the checkpoint file for batch resume

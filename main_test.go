@@ -1301,6 +1301,36 @@ func TestSolveCaptchaWithGeminiReportsBodyReadError(t *testing.T) {
 	}
 }
 
+func TestSaveHistoryKeepsBackupWhenHistoryIsUnreadable(t *testing.T) {
+	isolate(t)
+	const backup = `{"version":"1","items":[{"domain":"example.com"}]}`
+	if err := os.WriteFile("history.json.bak", []byte(backup), 0600); err != nil {
+		t.Fatalf("write backup: %v", err)
+	}
+	// A directory opens but cannot be read, like a file on a failing disk.
+	if err := os.Mkdir("history.json", 0700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	if err := saveHistory([]HistoryItem{{Domain: "example.org"}}); err == nil {
+		t.Error("saveHistory error = nil, want a rename error")
+	}
+	got, err := os.ReadFile("history.json.bak")
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	if string(got) != backup {
+		t.Errorf("backup = %q, want it unchanged", got)
+	}
+	leftovers, err := filepath.Glob("*.tmp")
+	if err != nil {
+		t.Fatalf("glob: %v", err)
+	}
+	if len(leftovers) != 0 {
+		t.Errorf("temp files left behind: %v", leftovers)
+	}
+}
+
 func TestLoadConfigRateLimitDelay(t *testing.T) {
 	tests := []struct {
 		name  string
