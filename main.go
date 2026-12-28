@@ -584,18 +584,40 @@ func translateNetworkError(err error) string {
 		return "istek zaman aşımına uğradı, daha sonra tekrar deneyin"
 	}
 
-	errStr := err.Error()
-	if strings.Contains(errStr, "no such host") || strings.Contains(errStr, "lookup ") {
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
 		return "sunucuya ulaşılamıyor, internet bağlantınızı kontrol edin"
 	}
-	if strings.Contains(errStr, "connection refused") {
-		return "sunucu bağlantıyı reddetti, daha sonra tekrar deneyin"
+	for _, message := range networkMessages {
+		if slices.ContainsFunc(message.causes, func(cause error) bool { return errors.Is(err, cause) }) {
+			return message.text
+		}
 	}
-	if strings.Contains(errStr, "connection reset") {
-		return "bağlantı sıfırlandı, daha sonra tekrar deneyin"
-	}
-
 	return err.Error()
+}
+
+// networkMessages holds the text for each known cause of a network error. The
+// numbers are the socket errors of Windows, which package syscall names only in
+// part. No other system uses them.
+var networkMessages = []struct {
+	text   string
+	causes []error
+}{
+	{"sunucu bağlantıyı reddetti, daha sonra tekrar deneyin", []error{
+		syscall.ECONNREFUSED,
+		syscall.Errno(10061), // WSAECONNREFUSED
+	}},
+	{"bağlantı sıfırlandı, daha sonra tekrar deneyin", []error{
+		syscall.ECONNRESET, syscall.ECONNABORTED, syscall.EPIPE,
+		syscall.Errno(10053), // WSAECONNABORTED
+		syscall.Errno(10054), // WSAECONNRESET
+	}},
+	{"ağa ulaşılamıyor, internet bağlantınızı kontrol edin", []error{
+		syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.ENETDOWN,
+		syscall.Errno(10050), // WSAENETDOWN
+		syscall.Errno(10051), // WSAENETUNREACH
+		syscall.Errno(10065), // WSAEHOSTUNREACH
+	}},
+	{"sunucu bağlantıyı erken kapattı, daha sonra tekrar deneyin", []error{io.EOF, io.ErrUnexpectedEOF}},
 }
 
 // bodyReadError is a failure while an answer was read. It shows the Turkish text

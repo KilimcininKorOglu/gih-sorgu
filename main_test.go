@@ -654,6 +654,27 @@ func TestRefusedConnectionNamesTheProxy(t *testing.T) {
 	}
 }
 
+// The numbers are the Windows socket errors, whose text comes from the system
+// in its own language.
+func TestTranslateNetworkErrorKnowsEverySystem(t *testing.T) {
+	tests := map[string][]error{
+		"sunucu bağlantıyı reddetti": {syscall.ECONNREFUSED, syscall.Errno(10061)},
+		"bağlantı sıfırlandı":        {syscall.ECONNRESET, syscall.ECONNABORTED, syscall.EPIPE, syscall.Errno(10053), syscall.Errno(10054)},
+		"ağa ulaşılamıyor":           {syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.ENETDOWN, syscall.Errno(10050), syscall.Errno(10051), syscall.Errno(10065)},
+		"bağlantıyı erken kapattı":   {io.EOF, io.ErrUnexpectedEOF},
+		"sunucuya ulaşılamıyor":      {&net.DNSError{Err: "no such host", Name: "www.example.com", IsNotFound: true}},
+	}
+	for want, causes := range tests {
+		for _, cause := range causes {
+			err := &url.Error{Op: "Get", URL: "https://www.example.com", Err: &net.OpError{Op: "dial", Net: "tcp", Err: cause}}
+			text := translateNetworkError(err)
+			if !strings.Contains(text, want) || strings.Contains(text, "dial") {
+				t.Errorf("text for %#v = %q, want %q", cause, text, want)
+			}
+		}
+	}
+}
+
 // loopbackOnly returns a copy of client that can only connect to this machine.
 func loopbackOnly(t *testing.T, client *http.Client) *http.Client {
 	t.Helper()
