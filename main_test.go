@@ -3733,6 +3733,30 @@ func TestTUIHelpFitsTheWindow(t *testing.T) {
 	}
 }
 
+// The renderer cuts the right border of a box that is wider than the window.
+func TestTUIInputBoxFitsTheWindow(t *testing.T) {
+	isolate(t)
+	for _, text := range []string{"", "example.com", strings.Repeat("a", 60) + ".example.com"} {
+		m, _ := press(t, NewTUIModel(testConfig()), tea.PasteMsg{Content: text})
+		// The cursor stands inside a long text, not at its end
+		for range 20 {
+			m, _ = press(t, m, keyMsg(tea.KeyLeft))
+		}
+		widest := lipgloss.Width(inputStyle.Render(m.textInput.View()))
+		// The window becomes narrow and then wide again
+		for _, width := range []int{47, 40, 24, 90} {
+			m, _ = press(t, m, tea.WindowSizeMsg{Width: width, Height: 40})
+			got := lipgloss.Width(inputStyle.Render(m.textInput.View()))
+			if want := min(width, widest); got != want {
+				t.Errorf("text of %d characters, window %d: box is %d wide, want %d", len(text), width, got, want)
+			}
+		}
+		if m.textInput.Value() != text {
+			t.Errorf("text = %q, want %q", m.textInput.Value(), text)
+		}
+	}
+}
+
 // The renderer cuts the lines below the window, which hold the newest queries
 // and the key help.
 func TestTUIHistoryLeavesRoomForTheHelp(t *testing.T) {

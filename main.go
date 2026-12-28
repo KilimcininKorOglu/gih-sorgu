@@ -786,7 +786,7 @@ func NewTUIModel(cfg *Config) TUIModel {
 	ti.Placeholder = "örn: discord.com"
 	ti.Focus()
 	ti.CharLimit = 8192 // a pasted address is longer than a domain
-	ti.SetWidth(40)
+	ti.SetWidth(maxInputWidth)
 	styles := ti.Styles()
 	for _, state := range []*textinput.StyleState{&styles.Focused, &styles.Blurred} {
 		state.Prompt = lipgloss.NewStyle().Foreground(secondaryColor)
@@ -806,6 +806,21 @@ func NewTUIModel(cfg *Config) TUIModel {
 		tabIndex:      -1,
 		height:        24,
 	}
+}
+
+// maxInputWidth is the width of the domain field where the window has room.
+const maxInputWidth = 40
+
+// fitTextInput makes the domain field narrow enough for its box to fit the
+// window.
+func (m *TUIModel) fitTextInput() {
+	// The box also holds the prompt and one column for the cursor
+	other := inputStyle.GetHorizontalFrameSize() + lipgloss.Width(m.textInput.Prompt) + 1
+	m.textInput.SetWidth(clamp(m.width-other, 1, maxInputWidth))
+	// SetWidth keeps the visible part of the text. A cursor move selects it again.
+	position := m.textInput.Position()
+	m.textInput.CursorStart()
+	m.textInput.SetCursor(position)
 }
 
 // getVisibleHistoryCount returns how many history items to show
@@ -838,6 +853,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.fitTextInput()
 
 	case QueryMsg:
 		return m.handleQueryMsg(msg), nil
