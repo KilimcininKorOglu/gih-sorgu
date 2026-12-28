@@ -1162,8 +1162,10 @@ func init() {
 			if len(via) >= 10 {
 				return fmt.Errorf("çok fazla yönlendirme")
 			}
-			// Strip x-goog-api-key on cross-domain redirects
-			if len(via) > 0 && req.URL.Host != via[len(via)-1].URL.Host {
+			// Strip x-goog-api-key outside the first host and scheme. Go copies
+			// the headers of the first request at each redirect, so a
+			// comparison with the previous request would send the key again.
+			if first := via[0].URL; req.URL.Host != first.Host || req.URL.Scheme != first.Scheme {
 				req.Header.Del("x-goog-api-key")
 			}
 			return nil

@@ -688,6 +688,90 @@ func TestClientsHonorNoProxy(t *testing.T) {
 	}
 }
 
+// redirectChain answers each request with a redirect to the next address and
+// records the headers that each address got.
+type redirectChain struct {
+	next    map[string]string
+	headers map[string]http.Header
+}
+
+func (c *redirectChain) RoundTrip(req *http.Request) (*http.Response, error) {
+	address := req.URL.String()
+	c.headers[address] = req.Header.Clone()
+	if next := c.next[address]; next != "" {
+		return fakeResponse(req, http.StatusFound, http.Header{"Location": {next}}, ""), nil
+	}
+	return fakeResponse(req, http.StatusOK, nil, "end"), nil
+}
+
+// follow sends a request with secrets through client and returns the headers
+// that each address of the chain got.
+func follow(t *testing.T, client *http.Client, addresses ...string) (map[string]http.Header, error) {
+	t.Helper()
+	chain := &redirectChain{next: map[string]string{}, headers: map[string]http.Header{}}
+	for i := 1; i < len(addresses); i++ {
+		chain.next[addresses[i-1]] = addresses[i]
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, addresses[0], nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("x-goog-api-key", "secret-key")
+	req.Header.Set("Cookie", "PHPSESSID=secret")
+	resp, err := (&http.Client{Transport: chain, CheckRedirect: client.CheckRedirect}).Do(req)
+	if err != nil {
+		return chain.headers, err
+	}
+	return chain.headers, resp.Body.Close()
+}
+
+func TestRedirectsKeepSecretsOnTheirHost(t *testing.T) {
+	const start, same = "https://a.example.com/1", "https://a.example.com/2"
+	const other, otherAgain = "https://b.example.org/1", "https://b.example.org/2"
+	clients := map[string]struct {
+		client *http.Client
+		header string
+	}{
+		"Gemini API key": {secureClient, "x-goog-api-key"},
+		"GİH cookie":     {insecureClient, "Cookie"},
+	}
+	for name, tt := range clients {
+		t.Run(name, func(t *testing.T) {
+			got, err := follow(t, tt.client, start, same, other, otherAgain)
+			if err != nil {
+				t.Fatalf("follow: %v", err)
+			}
+			if got[same].Get(tt.header) == "" {
+				t.Errorf("%s is missing on the same host", tt.header)
+			}
+			for _, address := range []string{other, otherAgain} {
+				if value := got[address].Get(tt.header); value != "" {
+					t.Errorf("%s got %s = %q, want no secret on another host", address, tt.header, value)
+				}
+			}
+		})
+	}
+}
+
+func TestRedirectToPlainHTTPDropsAPIKey(t *testing.T) {
+	const plain = "http://a.example.com/1"
+	got, err := follow(t, secureClient, "https://a.example.com/1", plain)
+	if err != nil {
+		t.Fatalf("follow: %v", err)
+	}
+	if value := got[plain].Get("x-goog-api-key"); value != "" {
+		t.Fatalf("API key = %q over plain HTTP, want none", value)
+	}
+}
+
+func TestRedirectLoopEnds(t *testing.T) {
+	for name, client := range map[string]*http.Client{"secure": secureClient, "insecure": insecureClient} {
+		if _, err := follow(t, client, "https://a.example.com/1", "https://a.example.com/1"); err == nil {
+			t.Errorf("%s client followed an endless redirect without an error", name)
+		}
+	}
+}
+
 func TestOutputJSONError(t *testing.T) {
 	domain := "example.com"
 	out, _ := captureOutput(t, func() {
