@@ -97,9 +97,8 @@ const (
 	MaxRetryDelay = 30 * time.Second
 
 	BaseURL     = "https://www.guvenlinet.org.tr"
-	SorguPath   = "/ajax/sorgu/sorgula.php"
-	CaptchaPath = "/captcha/get_captcha.php"
-	RefererPath = "/sorgula"
+	QueryPath   = "/sorgula" // GET returns the query form, POST the result
+	CaptchaPath = "/captcha/captcha.php"
 
 	GeminiPrompt = `Read the CAPTCHA text. Reply with ONLY the characters (letters and numbers), preserving uppercase and lowercase exactly as shown. The CAPTCHA is usually 6 characters.`
 )
@@ -117,9 +116,11 @@ type Config struct {
 	RateLimitDelay  int
 }
 
-// SessionCache holds session cookies with timestamp for TTL tracking
+// SessionCache holds the cookies and the form token of a session with a
+// timestamp for TTL tracking. The site keeps one token for the whole session.
 type SessionCache struct {
 	Cookies    map[string]*http.Cookie
+	CSRFToken  string
 	LastUpdate time.Time
 }
 
@@ -136,7 +137,7 @@ type QueryResult struct {
 
 // CaptchaResult holds CAPTCHA download result
 type CaptchaResult struct {
-	Cookies     map[string]*http.Cookie
+	Session     *SessionCache
 	ImageBuffer []byte
 }
 
@@ -256,10 +257,11 @@ var (
 	insecureClient *http.Client
 
 	// Regex patterns for HTML parsing
-	engelTarihiRegex  = regexp.MustCompile(`görüntülenememektedir\.\s*\((\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\)`)
-	errorMesajRegex   = regexp.MustCompile(`<div class="error">([^<]+)</div>`)
-	successMesajRegex = regexp.MustCompile(`<div class="success">([^<]+)</div>`)
-	profileImgRegex   = regexp.MustCompile(`(?s)<td[^>]*id="profile"[^>]*>.*?<img src="([^"]+)"[^>]*>.*?</td>`)
+	csrfTokenRegex   = regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)
+	formErrorRegex   = regexp.MustCompile(`<div class="alert alert-danger" role="alert"><ul[^>]*><li>([^<]+)</li>`)
+	profileRegex     = regexp.MustCompile(`<span[^>]*>[^<]*(Erişilebilir|Erişilemez)\s*</span>`)
+	mesajRegex       = regexp.MustCompile(`<div class="alert[^"]*"[^>]*>([^<]+)</div>`)
+	engelTarihiRegex = regexp.MustCompile(`görüntülenememektedir\.\s*\((\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\)`)
 )
 
 // ============================================================================
@@ -818,7 +820,7 @@ func (m TUIModel) attemptQuery(domain string, retry int) (string, *attemptFailur
 		return "", &attemptFailure{err: err, permanent: isPermanentError(err), delay: geminiRetryDelay(err)}
 	}
 
-	html, err := sorgulaSite(domain, captchaCode, captchaResult.Cookies, m.config)
+	html, err := sorgulaSite(domain, captchaCode, captchaResult.Session, m.config)
 	if err != nil {
 		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry)}
 	}
@@ -1437,7 +1439,7 @@ func setDefaultHeaders(req *http.Request, cfg *Config) {
 	req.Header.Set("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7")
 	req.Header.Set("Accept-Encoding", "gzip, deflate") // No brotli in stdlib
 	req.Header.Set("Origin", BaseURL)
-	req.Header.Set("Referer", BaseURL+RefererPath)
+	req.Header.Set("Referer", BaseURL+QueryPath)
 	req.Header.Set("Connection", "keep-alive")
 	req.Header.Set("DNT", "1")
 	req.Header.Set("Sec-GPC", "1")
@@ -1489,11 +1491,12 @@ func decompressResponse(body io.Reader, encoding string) (data []byte, err error
 // SESSION AND CAPTCHA
 // ============================================================================
 
-// getSessionCookies gets session cookies from main page
-func getSessionCookies(cfg *Config) (cookies map[string]*http.Cookie, err error) {
+// getSession opens a session: it reads the cookies and the form token of the
+// query page.
+func getSession(cfg *Config) (session *SessionCache, err error) {
 	logln("🔗 Session başlatılıyor...")
 
-	req, err := http.NewRequest("GET", BaseURL+RefererPath, nil)
+	req, err := http.NewRequest("GET", BaseURL+QueryPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1509,21 +1512,29 @@ func getSessionCookies(cfg *Config) (cookies map[string]*http.Cookie, err error)
 		return nil, fmt.Errorf("oturum başarısız: HTTP %d", resp.StatusCode)
 	}
 
-	cookies = parseCookies(resp.Cookies())
+	page, err := decompressResponse(resp.Body, resp.Header.Get("Content-Encoding"))
+	if err != nil {
+		return nil, fmt.Errorf("oturum başarısız: %w", err)
+	}
+	token := firstGroup(csrfTokenRegex, string(page))
+	if token == nil {
+		return nil, fmt.Errorf("oturum başarısız: sayfada csrf_token bulunamadı")
+	}
+
+	cookies := parseCookies(resp.Cookies())
 	log("✅ Session alındı: %d cookie\n", len(cookies))
 
-	return cookies, nil
+	return &SessionCache{Cookies: cookies, CSRFToken: *token, LastUpdate: time.Now()}, nil
 }
 
 // getCaptcha downloads CAPTCHA image
 func getCaptcha(cfg *Config, existingSession *SessionCache) (result *CaptchaResult, err error) {
 	session := existingSession
 	if session == nil || time.Since(session.LastUpdate) > SessionTTL {
-		newCookies, err := getSessionCookies(cfg)
+		session, err = getSession(cfg)
 		if err != nil {
 			return nil, err
 		}
-		session = &SessionCache{Cookies: newCookies, LastUpdate: time.Now()}
 	}
 
 	logln("📥 CAPTCHA indiriliyor...")
@@ -1560,7 +1571,7 @@ func getCaptcha(cfg *Config, existingSession *SessionCache) (result *CaptchaResu
 	log("✅ CAPTCHA indirildi: %d bytes\n", len(imageData))
 
 	return &CaptchaResult{
-		Cookies:     session.Cookies,
+		Session:     &SessionCache{Cookies: session.Cookies, CSRFToken: session.CSRFToken, LastUpdate: time.Now()},
 		ImageBuffer: imageData,
 	}, nil
 }
@@ -1579,7 +1590,7 @@ func newCaptchaRequest(cfg *Config, cookies map[string]*http.Cookie) (*http.Requ
 	// image-specific headers so all GIH requests share a consistent baseline
 	// (Accept-Language, Sec-Fetch-Site, DNT, etc.).
 	setDefaultHeaders(req, cfg)
-	req.Header.Set("Accept", "image/jpeg")
+	req.Header.Set("Accept", "image/png")
 	req.Header.Set("Accept-Encoding", "identity") // No compression for images
 	req.Header.Set("Sec-Fetch-Dest", "image")
 	req.Header.Set("Sec-Fetch-Mode", "no-cors")
@@ -1591,17 +1602,17 @@ func newCaptchaRequest(cfg *Config, cookies map[string]*http.Cookie) (*http.Requ
 	return req, nil
 }
 
-// validateCaptchaImage checks the JPEG magic bytes (FF D8) and tells a WAF
-// block page apart from other invalid responses.
+// validateCaptchaImage checks the PNG signature and tells a WAF block page
+// apart from other invalid responses.
 func validateCaptchaImage(imageData []byte) error {
-	if len(imageData) >= 2 && imageData[0] == 0xFF && imageData[1] == 0xD8 {
+	if bytes.HasPrefix(imageData, []byte("\x89PNG\r\n\x1a\n")) {
 		return nil
 	}
 	preview := string(imageData[:minInt(100, len(imageData))])
 	if strings.Contains(preview, "Request Rejected") {
 		return fmt.Errorf("CAPTCHA isteği WAF tarafından engellendi - cookie sorunu")
 	}
-	return fmt.Errorf("geçersiz CAPTCHA yanıtı: JPEG değil")
+	return fmt.Errorf("geçersiz CAPTCHA yanıtı: PNG değil")
 }
 
 // ============================================================================
@@ -1655,7 +1666,7 @@ func newGeminiRequest(imageBuffer []byte, cfg *Config) (*http.Request, error) {
 			Parts: []GeminiPart{
 				{Text: GeminiPrompt},
 				{InlineData: &GeminiInlineData{
-					MimeType: "image/jpeg",
+					MimeType: "image/png",
 					Data:     base64Image,
 				}},
 			},
@@ -1772,15 +1783,16 @@ func cleanCaptchaCode(text string) (string, error) {
 // ============================================================================
 
 // sorgulaSite queries a domain on GIH
-func sorgulaSite(domain, captchaCode string, cookies map[string]*http.Cookie, cfg *Config) (html string, err error) {
+func sorgulaSite(domain, captchaCode string, session *SessionCache, cfg *Config) (html string, err error) {
 	log("\n🔍 Sorgulanıyor: %s\n", domain)
 
 	// Build form data
 	formData := url.Values{}
+	formData.Set("csrf_token", session.CSRFToken)
 	formData.Set("domain_name", domain)
 	formData.Set("security_code", captchaCode)
 
-	req, err := http.NewRequest("POST", BaseURL+SorguPath, strings.NewReader(formData.Encode()))
+	req, err := http.NewRequest("POST", BaseURL+QueryPath, strings.NewReader(formData.Encode()))
 	if err != nil {
 		return "", err
 	}
@@ -1789,7 +1801,7 @@ func sorgulaSite(domain, captchaCode string, cookies map[string]*http.Cookie, cf
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
 
 	// Add cookies (CRITICAL: don't add empty Cookie header)
-	cookieStr := cookiesToString(cookies)
+	cookieStr := cookiesToString(session.Cookies)
 	if cookieStr != "" {
 		req.Header.Set("Cookie", cookieStr)
 	}
@@ -1817,15 +1829,16 @@ func sorgulaSite(domain, captchaCode string, cookies map[string]*http.Cookie, cf
 		return "", fmt.Errorf("beklenmeyik yanıt formatı: %s", contentType)
 	}
 
-	return string(body), nil
+	html = string(body)
+	if message := firstGroup(formErrorRegex, html); message != nil && !isCaptchaError(html) {
+		return "", fmt.Errorf("sorgu başarısız: %s", *message)
+	}
+	return html, nil
 }
 
-// isCaptchaError checks if response indicates CAPTCHA error
+// isCaptchaError checks if the site rejected the CAPTCHA code
 func isCaptchaError(html string) bool {
-	return strings.Contains(html, "Güvenlik kodu hatalı") ||
-		strings.Contains(html, "security code") ||
-		strings.Contains(html, "Doğrulama kodu") ||
-		strings.Contains(html, "Hatalı kod")
+	return strings.Contains(html, "Güvenlik kodunu yanlış girdiniz")
 }
 
 // ============================================================================
@@ -1838,34 +1851,26 @@ func parseHTML(html, domain string) *QueryResult {
 		Domain: domain,
 	}
 
-	profiles := profileImgRegex.FindAllStringSubmatch(html, -1)
-	switch {
-	case len(profiles) >= 2:
-		// The table can hold different family and child profiles
-		result.AileProfili = profileStatus(profiles[0][1])
-		result.CocukProfili = profileStatus(profiles[1][1])
-	case strings.Contains(html, "error.png"):
-		result.AileProfili, result.CocukProfili = "engelli", "engelli"
-	case strings.Contains(html, "success.png") || strings.Contains(html, "tbl_sorgu"):
-		result.AileProfili, result.CocukProfili = "erisim", "erisim"
-	default:
+	// The page around the result holds other alert boxes
+	_, section, found := strings.Cut(html, `id="form-sonuc"`)
+	profiles := profileRegex.FindAllStringSubmatch(section, -1)
+	if !found || len(profiles) != 2 {
 		return result
 	}
 
+	// The family profile is the first column, the child profile the second
 	result.Parsed = true
+	result.AileProfili = profileStatus(profiles[0][1])
+	result.CocukProfili = profileStatus(profiles[1][1])
 	result.EngelliMi = result.AileProfili == "engelli" || result.CocukProfili == "engelli"
-	if result.EngelliMi {
-		result.EngelTarihi = firstGroup(engelTarihiRegex, html)
-		result.Mesaj = firstGroup(errorMesajRegex, html)
-	} else {
-		result.Mesaj = firstGroup(successMesajRegex, html)
-	}
+	result.EngelTarihi = firstGroup(engelTarihiRegex, section)
+	result.Mesaj = firstGroup(mesajRegex, section)
 	return result
 }
 
-// profileStatus maps a profile image path to its status value.
-func profileStatus(imgSrc string) string {
-	if strings.Contains(imgSrc, "error.png") {
+// profileStatus maps the profile text of the site to its status value.
+func profileStatus(text string) string {
+	if text == "Erişilemez" {
 		return "engelli"
 	}
 	return "erisim"
@@ -2438,7 +2443,7 @@ func (b *batchRunner) attempt(domain string, retry int) (string, *attemptFailure
 		b.session = nil
 		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry), retryLog: "🔄 Yeniden deneniyor..."}
 	}
-	b.session = &SessionCache{Cookies: captchaResult.Cookies, LastUpdate: time.Now()}
+	b.session = captchaResult.Session
 
 	captchaCode, err := solveCaptchaWithGemini(captchaResult.ImageBuffer, b.cfg)
 	if err != nil {
@@ -2451,7 +2456,7 @@ func (b *batchRunner) attempt(domain string, retry int) (string, *attemptFailure
 		}
 	}
 
-	html, err := sorgulaSite(domain, captchaCode, b.session.Cookies, b.cfg)
+	html, err := sorgulaSite(domain, captchaCode, b.session, b.cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ Sorgu hatası: %s\n", err)
 		b.session = nil

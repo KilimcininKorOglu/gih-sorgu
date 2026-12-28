@@ -164,14 +164,14 @@ func TestLoadEnvFileAt(t *testing.T) {
 }
 
 func TestIsCaptchaError(t *testing.T) {
-	if !isCaptchaError("Güvenlik kodu hatalı") {
-		t.Fatalf("expected Turkish CAPTCHA error to be detected")
+	if !isCaptchaError(wrongCodeHTML) {
+		t.Fatalf("expected the wrong code page to be detected")
 	}
-	if isCaptchaError("short") {
-		t.Fatalf("did not expect short response to be detected as CAPTCHA error")
-	}
-	if isCaptchaError(`<table id="tbl_sorgu"><tr><td>ok</td></tr></table>`) {
-		t.Fatalf("did not expect result table to be detected as CAPTCHA error")
+	pages := map[string]string{"query form": sessionHTML, "result": blockedHTML, "rejected token": badTokenHTML}
+	for name, page := range pages {
+		if isCaptchaError(page) {
+			t.Fatalf("%s page detected as CAPTCHA error", name)
+		}
 	}
 }
 
@@ -464,7 +464,7 @@ func TestClassifyError(t *testing.T) {
 		{"session status", errors.New("oturum başarısız: HTTP 500"), ErrorCodeNetworkError},
 		{"bare timeout", errors.New("istek zaman aşımına uğradı"), ErrorCodeNetworkError},
 		{"bare dns", errors.New("sunucuya ulaşılamıyor"), ErrorCodeNetworkError},
-		{"not jpeg", errors.New("geçersiz CAPTCHA yanıtı: JPEG değil"), ErrorCodeNetworkError},
+		{"not png", errors.New("geçersiz CAPTCHA yanıtı: PNG değil"), ErrorCodeNetworkError},
 		{"gemini before network text", errors.New("Gemini API isteği başarısız: sunucuya ulaşılamıyor"), ErrorCodeAPIError},
 	}
 
@@ -486,62 +486,33 @@ func TestParseHTML(t *testing.T) {
 		wantMsg  string
 	}{
 		{
-			name: "blocked",
-			html: `<div class="error">Bu alan adı aile ve çocuk profilinde görüntülenememektedir.</div>
-				<img src="/assets/error.png">
-				görüntülenememektedir. (2024-10-20 22:34:15)`,
-			want:     QueryResult{AileProfili: "engelli", CocukProfili: "engelli", EngelliMi: true, Parsed: true},
-			wantDate: "2024-10-20 22:34:15",
-			wantMsg:  "Bu alan adı aile ve çocuk profilinde görüntülenememektedir.",
-		},
-		{
-			name: "accessible",
-			html: `<table id="tbl_sorgu"><tr><td><img src="/assets/success.png"></td></tr></table>
-				<div class="success">Bu alan adı görüntülenebilir.</div>`,
-			want:    QueryResult{AileProfili: "erisim", CocukProfili: "erisim", Parsed: true},
-			wantMsg: "Bu alan adı görüntülenebilir.",
-		},
-		{
-			name: "mixed profiles",
-			html: `<td id="profile"><img src="/assets/success.png"></td>
-				<td id="profile"><img src="/assets/error.png"></td>
-				<div class="error">Çocuk profilinde görüntülenememektedir.</div>`,
-			want:    QueryResult{AileProfili: "erisim", CocukProfili: "engelli", EngelliMi: true, Parsed: true},
-			wantMsg: "Çocuk profilinde görüntülenememektedir.",
-		},
-		{
-			name: "unknown",
-			html: unknownHTML,
-		},
-		{
-			name:     "blocked by image with date and message",
+			name:     "both profiles blocked",
 			html:     blockedHTML,
 			want:     QueryResult{AileProfili: "engelli", CocukProfili: "engelli", EngelliMi: true, Parsed: true},
 			wantDate: "2024-10-20 22:34:15",
-			wantMsg:  "Engelli.",
+			wantMsg:  "Bu alan adı aile ve çocuk profilinde görüntülenememektedir. (2024-10-20 22:34:15)",
 		},
 		{
-			name:    "accessible by image only",
-			html:    `<img src="/assets/success.png"><div class="success"> Açık. </div>`,
+			name:    "both profiles accessible",
+			html:    accessibleHTML,
 			want:    QueryResult{AileProfili: "erisim", CocukProfili: "erisim", Parsed: true},
-			wantMsg: "Açık.",
+			wantMsg: "Bu alan adı çocuk ve aile profilinde görüntülenmektedir.",
 		},
 		{
-			name: "both profiles accessible",
-			html: `<td id="profile"><img src="/assets/success.png"></td>
-				<td id="profile"><img src="/assets/success.png"></td>
-				<div class="success">Açık.</div>`,
-			want:    QueryResult{AileProfili: "erisim", CocukProfili: "erisim", Parsed: true},
-			wantMsg: "Açık.",
+			name:    "child profile blocked",
+			html:    resultHTML("✔ Erişilebilir", "✖ Erişilemez", "info", "Bu alan adı aile profilinde tercihe göre (SOSYAL MEDYA) görüntülenmektedir."),
+			want:    QueryResult{AileProfili: "erisim", CocukProfili: "engelli", EngelliMi: true, Parsed: true},
+			wantMsg: "Bu alan adı aile profilinde tercihe göre (SOSYAL MEDYA) görüntülenmektedir.",
 		},
 		{
-			name: "both profiles blocked",
-			html: `<td id="profile"><img src="/assets/error.png"></td>
-				<td id="profile"><img src="/assets/error.png"></td>
-				görüntülenememektedir. (2025-01-02 03:04:05)`,
-			want:     QueryResult{AileProfili: "engelli", CocukProfili: "engelli", EngelliMi: true, Parsed: true},
-			wantDate: "2025-01-02 03:04:05",
+			name:    "domain not reviewed yet",
+			html:    resultHTML("✔ Erişilebilir", "⚠ Erişilemez", "info", "Bu alan adı aile profilinde görüntülenmektedir. (Not: Alan adı henüz incelenmemiş olabilir.)"),
+			want:    QueryResult{AileProfili: "erisim", CocukProfili: "engelli", EngelliMi: true, Parsed: true},
+			wantMsg: "Bu alan adı aile profilinde görüntülenmektedir. (Not: Alan adı henüz incelenmemiş olabilir.)",
 		},
+		{name: "unknown page", html: unknownHTML},
+		{name: "query form without a result", html: sessionHTML},
+		{name: "unknown profile status", html: resultHTML("✔ Erişilebilir", "Bakımda", "info", "Bakım.")},
 	}
 
 	for _, tt := range tests {
@@ -619,18 +590,46 @@ func TestLoadEnvFileAtEdgeCases(t *testing.T) {
 // ============================================================================
 
 const (
-	accessibleHTML = `<table id="tbl_sorgu"><tr><td><img src="/assets/success.png"></td></tr></table><div class="success">Erişilebilir.</div>`
-	blockedHTML    = `<img src="/assets/error.png"><div class="error">Engelli.</div> görüntülenememektedir. (2024-10-20 22:34:15)`
 	unknownHTML    = `<html><body>beklenmeyen yanıt</body></html>`
 	geminiOK       = `{"candidates":[{"content":{"parts":[{"text":"AB12cd"}]},"finishReason":"STOP"}]}`
 	geminiAuthBody = `{"error":{"code":401,"message":"bad key","status":"UNAUTHENTICATED"}}`
+
+	fakeToken = "5bc5fa58"
+	fakePNG   = "\x89PNG\r\n\x1a\nfake"
+
+	// Parts of the pages of guvenlinet.org.tr/sorgula
+	formHTML = `<form method="post" action="/sorgula">
+		<input type="hidden" name="csrf_token" value="` + fakeToken + `">
+		<label for="security_code">Güvenlik Kodu: <span style="color:red;">*</span></label></form>`
+	noteHTML = `<div class="alert alert-info" style="margin-top: 30px;">
+		<h4 style="font-size: 15px;">ℹ️ Bilgilendirme</h4></div>`
+	sessionHTML   = formHTML + noteHTML
+	wrongCodeHTML = `<div class="alert alert-danger" role="alert"><ul style="margin:0;"><li>Güvenlik kodunu yanlış girdiniz veya kodun süresi doldu.</li></ul></div>` + sessionHTML
+	badTokenHTML  = `<div class="alert alert-danger" role="alert"><ul style="margin:0;"><li>Oturum güvenliği doğrulaması başarısız oldu. Lütfen sayfayı yenileyiniz.</li></ul></div>` + sessionHTML
 )
+
+var (
+	accessibleHTML = resultHTML("✔ Erişilebilir", "✔ Erişilebilir", "success", "Bu alan adı çocuk ve aile profilinde görüntülenmektedir.")
+	blockedHTML    = resultHTML("✖ Erişilemez", "✖ Erişilemez", "danger", "Bu alan adı aile ve çocuk profilinde görüntülenememektedir. (2024-10-20 22:34:15)")
+)
+
+// resultHTML builds a result page with the given profile cells and message.
+func resultHTML(family, child, alert, message string) string {
+	return fmt.Sprintf(`%s<div id="form-sonuc" style="margin-top: 20px;">
+		<table><thead><tr><th>Aile Profili</th><th>Çocuk Profili</th></tr></thead>
+		<tbody><tr><td>example.com</td>
+		<td style="text-align:center;"><span style="font-weight:bold;">%s</span></td>
+		<td style="text-align:center;"><span style="font-weight:bold;">%s</span></td></tr></tbody></table>
+		<div class="alert alert-%s" style="margin-bottom:15px;">
+			%s                </div></div>%s`, formHTML, family, child, alert, message, noteHTML)
+}
 
 // fakeSite stands in for guvenlinet.org.tr and the Gemini API. It records the
 // requests it gets so tests can check retry and session behavior.
 type fakeSite struct {
 	mu            sync.Mutex
 	sessionStatus int
+	sessionBody   string
 	captchaStatus int
 	captchaBody   string
 	geminiStatus  int
@@ -651,8 +650,9 @@ type fakeSite struct {
 func newFakeSite() *fakeSite {
 	return &fakeSite{
 		sessionStatus: http.StatusOK,
+		sessionBody:   sessionHTML,
 		captchaStatus: http.StatusOK,
-		captchaBody:   "\xff\xd8fake-jpeg",
+		captchaBody:   fakePNG,
 		geminiStatus:  http.StatusOK,
 		geminiBody:    geminiOK,
 		queryHTML:     func(string, int) string { return accessibleHTML },
@@ -675,16 +675,17 @@ func (f *fakeSite) respond(req *http.Request) (*http.Response, error) {
 		return f.gemini(req)
 	}
 	switch req.URL.Path {
-	case RefererPath:
+	case QueryPath:
+		if req.Method == http.MethodPost {
+			return f.query(req)
+		}
 		f.sessionCalls++
 		header := http.Header{"Set-Cookie": {"PHPSESSID=sess1; Path=/"}}
-		return fakeResponse(req, f.sessionStatus, header, "<html></html>"), nil
+		return fakeResponse(req, f.sessionStatus, header, f.sessionBody), nil
 	case CaptchaPath:
 		f.captchaCookies = append(f.captchaCookies, req.Header.Get("Cookie"))
 		header := http.Header{"Set-Cookie": {"captcha=c1; Path=/"}}
 		return fakeResponse(req, f.captchaStatus, header, f.captchaBody), nil
-	case SorguPath:
-		return f.query(req)
 	}
 	return nil, fmt.Errorf("unexpected request: %s", req.URL)
 }
@@ -753,6 +754,9 @@ func (f *fakeSite) query(req *http.Request) (*http.Response, error) {
 	domain := form.Get("domain_name")
 	f.queries = append(f.queries, domain)
 	header := http.Header{"Content-Type": {"text/html; charset=UTF-8"}}
+	if form.Get("csrf_token") != fakeToken {
+		return fakeResponse(req, http.StatusOK, header, badTokenHTML), nil
+	}
 	return fakeResponse(req, http.StatusOK, header, f.queryHTML(domain, len(f.queries))), nil
 }
 
@@ -1069,7 +1073,7 @@ func TestRunRetriesWithNewSessionAfterWrongCaptcha(t *testing.T) {
 	site := newFakeSite()
 	site.queryHTML = func(_ string, call int) string {
 		if call == 1 {
-			return "Güvenlik kodu hatalı"
+			return wrongCodeHTML
 		}
 		return accessibleHTML
 	}
@@ -1191,10 +1195,23 @@ func TestGetCaptchaSession(t *testing.T) {
 			if site.sessionCalls != tt.wantSessions {
 				t.Fatalf("session requests = %d, want %d", site.sessionCalls, tt.wantSessions)
 			}
-			if res.Cookies["PHPSESSID"] == nil || res.Cookies["captcha"] == nil || string(res.ImageBuffer) != site.captchaBody {
+			if res.Session.Cookies["PHPSESSID"] == nil || res.Session.Cookies["captcha"] == nil || string(res.ImageBuffer) != site.captchaBody {
 				t.Fatalf("result = %+v, want session and CAPTCHA cookies and the image bytes", res)
 			}
 		})
+	}
+}
+
+func TestSorgulaSiteReportsRejectedToken(t *testing.T) {
+	isolate(t)
+	useFakeSite(t, newFakeSite())
+	session := &SessionCache{CSRFToken: "expired", LastUpdate: time.Now()}
+	_, err := sorgulaSite("example.com", "AB12CD", session, testConfig())
+	if err == nil || !strings.Contains(err.Error(), "Oturum güvenliği doğrulaması başarısız oldu") {
+		t.Fatalf("sorgulaSite error = %v, want the message of the site", err)
+	}
+	if got := classifyError(err); got != ErrorCodeNetworkError {
+		t.Fatalf("classifyError(%q) = %s, want %s", err, got, ErrorCodeNetworkError)
 	}
 }
 
@@ -1220,7 +1237,8 @@ func TestGetCaptchaRejectsBadResponses(t *testing.T) {
 		{"session http error", func(f *fakeSite) { f.sessionStatus = http.StatusInternalServerError }},
 		{"captcha http error", func(f *fakeSite) { f.captchaStatus = http.StatusServiceUnavailable }},
 		{"waf block page", func(f *fakeSite) { f.captchaBody = "<html>Request Rejected</html>" }},
-		{"not a jpeg", func(f *fakeSite) { f.captchaBody = "GIF89a" }},
+		{"page without a csrf token", func(f *fakeSite) { f.sessionBody = unknownHTML }},
+		{"not a png", func(f *fakeSite) { f.captchaBody = "GIF89a" }},
 		{"empty body", func(f *fakeSite) { f.captchaBody = "" }},
 	}
 
@@ -1400,14 +1418,14 @@ func TestResponseBodyCloseErrorsAreReported(t *testing.T) {
 	site := newFakeSite()
 	site.closeErr = errors.New("close failed")
 	useFakeSite(t, site)
-	if _, err := getSessionCookies(testConfig()); !errors.Is(err, site.closeErr) {
-		t.Errorf("getSessionCookies error = %v, want %v", err, site.closeErr)
+	if _, err := getSession(testConfig()); !errors.Is(err, site.closeErr) {
+		t.Errorf("getSession error = %v, want %v", err, site.closeErr)
 	}
 	session := &SessionCache{LastUpdate: time.Now()}
 	if _, err := getCaptcha(testConfig(), session); !errors.Is(err, site.closeErr) {
 		t.Errorf("getCaptcha error = %v, want %v", err, site.closeErr)
 	}
-	if _, err := sorgulaSite("example.com", "abcd", nil, testConfig()); !errors.Is(err, site.closeErr) {
+	if _, err := sorgulaSite("example.com", "abcd", session, testConfig()); !errors.Is(err, site.closeErr) {
 		t.Errorf("sorgulaSite error = %v, want %v", err, site.closeErr)
 	}
 	if _, err := solveCaptchaWithGemini([]byte{0xFF, 0xD8}, testConfig()); !errors.Is(err, site.closeErr) {
