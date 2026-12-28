@@ -1450,14 +1450,6 @@ func clamp(value, min, max int) int {
 	return value
 }
 
-// minInt returns minimum of two integers
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 // formatDuration formats duration in human-readable form
 func formatDuration(d time.Duration) string {
 	if d < time.Second {
@@ -1809,11 +1801,6 @@ func validateTLD(tld string) error {
 	return nil
 }
 
-// isValidDomain reports whether a domain name is valid.
-func isValidDomain(domain string) bool {
-	return validateDomain(domain) == nil
-}
-
 // ============================================================================
 // COOKIE MANAGEMENT
 // ============================================================================
@@ -2072,7 +2059,7 @@ func validateCaptchaImage(imageData []byte) error {
 	if bytes.HasPrefix(imageData, []byte("\x89PNG\r\n\x1a\n")) {
 		return nil
 	}
-	preview := string(imageData[:minInt(100, len(imageData))])
+	preview := string(imageData[:min(100, len(imageData))])
 	if strings.Contains(preview, "Request Rejected") {
 		return fmt.Errorf("CAPTCHA isteği WAF tarafından engellendi - cookie sorunu")
 	}

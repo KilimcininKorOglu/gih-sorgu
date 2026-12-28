@@ -33,7 +33,7 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-func TestIsValidDomain(t *testing.T) {
+func TestValidateDomainAcceptsOnlyValidNames(t *testing.T) {
 	tests := []struct {
 		name   string
 		domain string
@@ -63,8 +63,8 @@ func TestIsValidDomain(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isValidDomain(tt.domain); got != tt.want {
-				t.Fatalf("isValidDomain(%q) = %v, want %v", tt.domain, got, tt.want)
+			if err := validateDomain(tt.domain); (err == nil) != tt.want {
+				t.Fatalf("validateDomain(%q) = %v, want valid %v", tt.domain, err, tt.want)
 			}
 		})
 	}
@@ -350,27 +350,6 @@ func TestClamp(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := clamp(tt.value, tt.min, tt.max); got != tt.want {
 				t.Fatalf("clamp(%d, %d, %d) = %d, want %d", tt.value, tt.min, tt.max, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestMinInt(t *testing.T) {
-	tests := []struct {
-		a, b, want int
-	}{
-		{5, 10, 5},
-		{10, 5, 5},
-		{-5, 5, -5},
-		{5, -5, -5},
-		{0, 0, 0},
-		{5, 5, 5},
-	}
-
-	for _, tt := range tests {
-		t.Run("", func(t *testing.T) {
-			if got := minInt(tt.a, tt.b); got != tt.want {
-				t.Fatalf("minInt(%d, %d) = %d, want %d", tt.a, tt.b, got, tt.want)
 			}
 		})
 	}
