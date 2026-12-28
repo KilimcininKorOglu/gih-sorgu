@@ -1772,6 +1772,71 @@ func TestCheckpointWarningsGoToStderr(t *testing.T) {
 	}
 }
 
+func TestQueryGivesUpAfterThreeAttempts(t *testing.T) {
+	const delay = 20 * time.Millisecond
+	calls := 0
+	start := time.Now()
+	_, err := queryWithRetries(t.Context(), func(context.Context, int) (string, *attemptFailure) {
+		calls++
+		return "", &attemptFailure{err: fmt.Errorf("failure %d", calls), delay: delay}
+	})
+	if calls != 3 || err == nil || err.Error() != "failure 3" {
+		t.Errorf("%d attempts ended with %v, want 3 attempts and the last error", calls, err)
+	}
+	if elapsed := time.Since(start); elapsed < 2*delay {
+		t.Errorf("3 attempts took %s, want a wait of %s before the second and the third", elapsed, delay)
+	}
+}
+
+// A failed site request can mean that the session is broken.
+func TestFailedSiteRequestDropsTheSession(t *testing.T) {
+	tests := map[string]func(site *fakeSite){
+		"CAPTCHA indirme başarısız: HTTP 503": func(site *fakeSite) { site.captchaStatus = http.StatusServiceUnavailable },
+		"sorgu başarısız: HTTP 503":           func(site *fakeSite) { site.queryStatus = http.StatusServiceUnavailable },
+	}
+	for want, breakSite := range tests {
+		t.Run(want, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			useFakeSite(t, site)
+			runner := &batchRunner{cfg: testConfig(), progress: &BatchProgress{}}
+			captureOutput(t, func() {
+				if _, failure := runner.attempt(t.Context(), "example.com", 0); failure != nil || runner.session == nil {
+					t.Errorf("failure = %v with the session %v, want a success that keeps the session", failure, runner.session)
+				}
+				breakSite(site)
+				_, failure := runner.attempt(t.Context(), "example.com", 0)
+				if failure == nil || failure.err.Error() != want || runner.session != nil {
+					t.Errorf("failure = %+v with the session %v, want %q and no session", failure, runner.session, want)
+				}
+			})
+		})
+	}
+}
+
+func TestTUIAttemptRefusesUnusableAnswers(t *testing.T) {
+	tests := map[string]struct {
+		prepare func(site *fakeSite)
+		want    string
+	}{
+		"rejected code": {func(site *fakeSite) { site.queryHTML = func(string, int) string { return wrongCodeHTML } }, "CAPTCHA kodu hatalı"},
+		"status":        {func(site *fakeSite) { site.queryStatus = http.StatusServiceUnavailable }, "HTTP 503"},
+		"content type":  {func(site *fakeSite) { site.queryType = "text/plain" }, "text/plain"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			tt.prepare(site)
+			useFakeSite(t, site)
+			_, failure := newTestModel().attemptQuery(t.Context(), "example.com", 0)
+			if failure == nil || failure.permanent || !strings.Contains(failure.err.Error(), tt.want) {
+				t.Errorf("failure = %+v, want one with %q that allows a retry", failure, tt.want)
+			}
+		})
+	}
+}
+
 // A wait of up to 30 seconds without a word looks like a hang.
 func TestRetryMessageNamesTheWait(t *testing.T) {
 	isolate(t)
