@@ -1103,32 +1103,10 @@ func loadEnvFileAt(envPath string) (err error) {
 			continue
 		}
 
-		// Split on the first = sign
-		rawKey, rawValue, found := strings.Cut(line, "=")
-		if !found {
-			fmt.Fprintf(os.Stderr, "⚠️ .env %s:%d: '=' içermeyen satır atlandı\n", envPath, lineNum)
+		key, value, problem := parseEnvLine(line)
+		if problem != "" {
+			fmt.Fprintf(os.Stderr, "⚠️ .env %s:%d: %s atlandı\n", envPath, lineNum, problem)
 			continue
-		}
-
-		key := strings.TrimSpace(rawKey)
-		value := strings.TrimSpace(rawValue)
-
-		// Strip optional `export ` prefix commonly used in shell dotenv files
-		key = strings.TrimPrefix(key, "export ")
-		key = strings.TrimSpace(key)
-
-		// Skip lines with an empty key (e.g. "=value")
-		if key == "" {
-			fmt.Fprintf(os.Stderr, "⚠️ .env %s:%d: boş anahtarlı satır atlandı\n", envPath, lineNum)
-			continue
-		}
-
-		// Remove surrounding quotes
-		if len(value) >= 2 {
-			if (value[0] == '"' && value[len(value)-1] == '"') ||
-				(value[0] == '\'' && value[len(value)-1] == '\'') {
-				value = value[1 : len(value)-1]
-			}
 		}
 
 		// Only set if not already defined (system env takes precedence)
@@ -1140,6 +1118,34 @@ func loadEnvFileAt(envPath string) (err error) {
 	}
 
 	return scanner.Err()
+}
+
+// parseEnvLine splits a trimmed .env line on its first = sign. For a malformed
+// line, problem names the reason to skip it.
+func parseEnvLine(line string) (key, value, problem string) {
+	rawKey, rawValue, found := strings.Cut(line, "=")
+	if !found {
+		return "", "", "'=' içermeyen satır"
+	}
+
+	// Strip optional `export ` prefix commonly used in shell dotenv files
+	key = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawKey), "export "))
+	if key == "" {
+		return "", "", "boş anahtarlı satır"
+	}
+	return key, unquote(strings.TrimSpace(rawValue)), ""
+}
+
+// unquote removes one pair of matching single or double quotes around value.
+func unquote(value string) string {
+	if len(value) < 2 {
+		return value
+	}
+	first, last := value[0], value[len(value)-1]
+	if first == last && (first == '"' || first == '\'') {
+		return value[1 : len(value)-1]
+	}
+	return value
 }
 
 func envFilePaths() []string {
