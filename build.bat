@@ -21,7 +21,8 @@ if not defined RAW_VERSION (
 for /f "tokens=*" %%i in ('git rev-parse --short HEAD 2^>nul') do set COMMIT=%%i
 if not defined COMMIT set COMMIT=local
 
-for /f "tokens=*" %%i in ('powershell -command "Get-Date -Format 'yyyy-MM-ddTHH:mm:ssZ' -AsUTC"') do set BUILD_TIME=%%i
+:: Windows PowerShell 5.1 has no Get-Date -AsUTC
+for /f "tokens=*" %%i in ('powershell -NoProfile -command "[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')"') do set BUILD_TIME=%%i
 if not defined BUILD_TIME set BUILD_TIME=unknown
 
 echo Sürüm: %VERSION%
@@ -31,12 +32,14 @@ echo.
 
 set LDFLAGS=-s -w -X main.Version=%VERSION% -X main.BuildCommit=%COMMIT% -X main.BuildTime=%BUILD_TIME%
 
+:: Every target ends with "exit /b", which keeps the exit code of its last
+:: command. So a target works from the command line and with "call".
 if "%~1"=="" goto build-all
 goto %~1
 
 :build
     go build -ldflags "%LDFLAGS%" -o %BINARY_NAME%.exe .
-    goto end
+    exit /b %errorlevel%
 
 :build-all
     if not exist dist mkdir dist
@@ -44,22 +47,22 @@ goto %~1
     echo.
 
     echo [1/6] Windows AMD64...
-    set GOOS=windows& set GOARCH=amd64& go build -ldflags "%LDFLAGS%" -o dist\%BINARY_NAME%-windows-amd64.exe .
+    call :cross windows amd64 .exe || goto build-failed
 
     echo [2/6] Windows ARM64...
-    set GOOS=windows& set GOARCH=arm64& go build -ldflags "%LDFLAGS%" -o dist\%BINARY_NAME%-windows-arm64.exe .
+    call :cross windows arm64 .exe || goto build-failed
 
     echo [3/6] Linux AMD64...
-    set GOOS=linux& set GOARCH=amd64& go build -ldflags "%LDFLAGS%" -o dist\%BINARY_NAME%-linux-amd64 .
+    call :cross linux amd64 || goto build-failed
 
     echo [4/6] Linux ARM64...
-    set GOOS=linux& set GOARCH=arm64& go build -ldflags "%LDFLAGS%" -o dist\%BINARY_NAME%-linux-arm64 .
+    call :cross linux arm64 || goto build-failed
 
     echo [5/6] macOS AMD64 (Intel)...
-    set GOOS=darwin& set GOARCH=amd64& go build -ldflags "%LDFLAGS%" -o dist\%BINARY_NAME%-darwin-amd64 .
+    call :cross darwin amd64 || goto build-failed
 
     echo [6/6] macOS ARM64 (Apple Silicon)...
-    set GOOS=darwin& set GOARCH=arm64& go build -ldflags "%LDFLAGS%" -o dist\%BINARY_NAME%-darwin-arm64 .
+    call :cross darwin arm64 || goto build-failed
 
     echo.
     echo ========================================
@@ -68,57 +71,69 @@ goto %~1
     echo.
     echo Çıktı dosyaları:
     dir /b dist\
-    goto end
+    exit /b 0
+
+:: Builds one platform: GOOS, GOARCH, file extension
+:cross
+    set GOOS=%1
+    set GOARCH=%2
+    go build -ldflags "%LDFLAGS%" -o dist\%BINARY_NAME%-%1-%2%3 .
+    exit /b %errorlevel%
+
+:build-failed
+    echo.
+    echo Derleme başarısız oldu. 1>&2
+    exit /b 1
 
 :clean
     if exist %BINARY_NAME%.exe del %BINARY_NAME%.exe
     if exist dist rmdir /s /q dist
     go clean
-    goto end
+    exit /b %errorlevel%
 
 :test
     go test ./...
-    goto end
+    exit /b %errorlevel%
 
 :test-race
     go test -race ./...
-    goto end
+    exit /b %errorlevel%
 
 :test-cover
     go test -cover ./...
-    goto end
+    exit /b %errorlevel%
 
 :test-verbose
     go test -v ./...
-    goto end
+    exit /b %errorlevel%
 
 :bench
     go test -bench=. -benchmem ./...
-    goto end
+    exit /b %errorlevel%
 
 :fmt
     go fmt ./...
-    goto end
+    exit /b %errorlevel%
 
 :vet
     go vet ./...
-    goto end
+    exit /b %errorlevel%
 
 :: Fails when a function has a cyclomatic complexity above 10
 :cyclo
     go run github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0 -over 10 .
-    goto end
+    exit /b %errorlevel%
 
 :lint
-    call :fmt || goto end
-    call :vet || goto end
-    call :cyclo
-    goto end
+    call :fmt || exit /b 1
+    call :vet || exit /b 1
+    call :cyclo || exit /b 1
+    exit /b 0
 
 :run
-    call :build
+    call :build || exit /b 1
     %BINARY_NAME%.exe
-    goto end
+    exit /b %errorlevel%
 
 :help
     echo Kullanılabilir komutlar:
@@ -135,7 +150,4 @@ goto %~1
     echo   cyclo       - Fonksiyon karmaşıklığını denetle (en fazla 10)
     echo   lint        - fmt, vet ve cyclo çalıştır
     echo   run         - Derle ve çalıştır
-    goto end
-
-:end
-    endlocal
+    exit /b 0
