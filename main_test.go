@@ -1386,6 +1386,38 @@ func TestSaveHistoryKeepsBackupWhenHistoryIsUnreadable(t *testing.T) {
 	}
 }
 
+func TestCorruptHistoryFallsBackToBackupAndKeepsIt(t *testing.T) {
+	isolate(t)
+	const backup = `{"version":"1","items":[{"domain":"kept.example.com"}]}`
+	files := map[string]string{"history.json": `{"items":[{"domain":`, "history.json.bak": backup}
+	for name, content := range files {
+		if err := os.WriteFile(name, []byte(content), 0600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	var items []HistoryItem
+	captureOutput(t, func() { items = loadHistory() })
+	if len(items) != 1 || items[0].Domain != "kept.example.com" {
+		t.Errorf("loadHistory = %+v, want the item of the backup", items)
+	}
+	captureOutput(t, func() {
+		if err := saveHistory(upsertHistory(items, HistoryItem{Domain: "example.com"})); err != nil {
+			t.Errorf("saveHistory: %v", err)
+		}
+	})
+	got, err := os.ReadFile("history.json.bak")
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	if string(got) != backup {
+		t.Errorf("backup = %q, want it unchanged because history.json was corrupt", got)
+	}
+	if saved := loadHistory(); len(saved) != 2 || saved[0].Domain != "kept.example.com" {
+		t.Errorf("saved history = %+v, want the old and the new item", saved)
+	}
+}
+
 func TestLoadConfigRateLimitDelay(t *testing.T) {
 	tests := []struct {
 		name  string

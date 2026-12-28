@@ -350,23 +350,20 @@ type HistoryFile struct {
 const historyFileName = "history.json"
 const maxHistoryItems = 100
 
-// loadHistory loads history from history.json
+// loadHistory loads history from history.json, or from its backup when the file
+// is missing, unreadable or corrupt.
 func loadHistory() []HistoryItem {
-	data, err := os.ReadFile(historyFileName)
+	hf, _, err := readHistoryFile(historyFileName)
 	if err != nil {
-		// Try backup file
-		backupFile := historyFileName + ".bak"
-		data, err = os.ReadFile(backupFile)
-		if err != nil {
+		backup, _, backupErr := readHistoryFile(historyFileName + ".bak")
+		if backupErr != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintf(os.Stderr, "⚠️ Geçmiş yüklenemedi: %s\n", err)
+			}
 			return []HistoryItem{}
 		}
 		fmt.Fprintf(os.Stderr, "⚠️ history.json yüklenemedi, backup kullanılıyor\n")
-	}
-
-	var hf HistoryFile
-	if err := json.Unmarshal(data, &hf); err != nil {
-		fmt.Fprintf(os.Stderr, "⚠️ history.json bozuk, geçmiş silindi: %s\n", err)
-		return []HistoryItem{}
+		hf = backup
 	}
 
 	// Convert DurationMs back to duration
@@ -375,6 +372,19 @@ func loadHistory() []HistoryItem {
 	}
 
 	return hf.Items
+}
+
+// readHistoryFile reads and decodes a history file. It also returns the raw
+// content.
+func readHistoryFile(filename string) (hf HistoryFile, data []byte, err error) {
+	data, err = os.ReadFile(filename) // #nosec G304 -- callers pass constant history file names
+	if err != nil {
+		return hf, nil, err
+	}
+	if err := json.Unmarshal(data, &hf); err != nil {
+		return hf, nil, fmt.Errorf("%s bozuk: %w", filename, err)
+	}
+	return hf, data, nil
 }
 
 // saveHistory saves history to history.json
@@ -407,9 +417,10 @@ func saveHistory(items []HistoryItem) error {
 	return writeFileAtomic(historyFileName, data)
 }
 
-// backupHistory copies an existing history.json to history.json.bak
+// backupHistory copies an existing history.json to history.json.bak. A corrupt
+// file is an error, so it never replaces a healthy backup.
 func backupHistory() error {
-	data, err := os.ReadFile(historyFileName)
+	_, data, err := readHistoryFile(historyFileName)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
