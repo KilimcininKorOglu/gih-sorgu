@@ -25,6 +25,16 @@ Google Gemini API kullanarak CAPTCHA'yı otomatik çözer. Tek dosya, cross-plat
 
 Her sürümde binary'lerin SHA-256 değerlerini içeren `checksums.txt` dosyası da yer alır.
 
+Linux ve macOS'ta indirilen dosyaya çalıştırma izni verin:
+
+```bash
+mv gih-sorgu-linux-amd64 gih-sorgu
+chmod +x gih-sorgu
+./gih-sorgu --version
+```
+
+macOS dosyayı tarayıcıyla indirdiğinizde engellerse `xattr -d com.apple.quarantine gih-sorgu` komutunu çalıştırın.
+
 ### Kaynak Koddan Derleme
 
 Go 1.26.12 veya daha yeni bir sürüm gerekir.
