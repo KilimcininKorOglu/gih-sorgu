@@ -471,13 +471,15 @@ func backupHistory() error {
 }
 
 // writeFileAtomic writes data to a synced temp file and renames it over
-// filename, so a failed write leaves the old content in place.
+// filename, so a failed write leaves the old content in place. The temp file is
+// always a new one with a random name (mode 0600), because the directory can
+// hold a link that somebody else prepared.
 func writeFileAtomic(filename string, data []byte) (err error) {
-	tmpFile := filename + ".tmp"
-	file, err := os.OpenFile(tmpFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600) // #nosec G304 -- the history file name is constant, the checkpoint path is expected CLI input
+	file, err := os.CreateTemp(filepath.Dir(filename), filepath.Base(filename)+".*.tmp")
 	if err != nil {
 		return err
 	}
+	tmpFile := file.Name()
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, os.Remove(tmpFile))

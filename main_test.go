@@ -2086,6 +2086,58 @@ func TestSaveHistoryKeepsBackupWhenHistoryIsUnreadable(t *testing.T) {
 	}
 }
 
+// A directory from somebody else can hold links at every name that can be
+// guessed. A save must not write through them.
+func TestSavesDoNotFollowPreparedLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs extra rights on Windows")
+	}
+	const victimText = "content of the user"
+	tests := []struct {
+		link string
+		save func(t *testing.T)
+	}{
+		{"sites.txt.progress.json.tmp", func(t *testing.T) {
+			useFakeSite(t, newFakeSite())
+			writeFile(t, "sites.txt", "example.com\nexample.org\n")
+			if code, _, _ := runCLI(t, "--json", "--liste", "sites.txt"); code != ExitSuccess {
+				t.Errorf("exit code = %d, want %d", code, ExitSuccess)
+			}
+		}},
+		{"history.json.tmp", saveOneHistoryItem},
+		{"history.json.bak.tmp", saveOneHistoryItem},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.link, func(t *testing.T) {
+			isolate(t)
+			victim := filepath.Join(t.TempDir(), "victim")
+			writeFile(t, victim, victimText)
+			if err := os.Symlink(victim, tt.link); err != nil {
+				t.Fatalf("symlink: %v", err)
+			}
+			tt.save(t)
+			got, err := os.ReadFile(victim)
+			if err != nil {
+				t.Fatalf("read victim: %v", err)
+			}
+			if string(got) != victimText {
+				t.Errorf("file behind the link = %q, want it unchanged", got)
+			}
+		})
+	}
+}
+
+// saveOneHistoryItem saves the history over an existing file, so the backup is
+// written too.
+func saveOneHistoryItem(t *testing.T) {
+	writeFile(t, "history.json", `{"version":"1","items":[{"domain":"example.com"}]}`)
+	if err := saveHistory([]HistoryItem{{Domain: "example.org"}}); err != nil {
+		t.Errorf("saveHistory: %v", err)
+	}
+	assertHistoryFile(t, "example.org")
+}
+
 func writeFile(t *testing.T, name, content string) {
 	t.Helper()
 	if err := os.WriteFile(name, []byte(content), 0600); err != nil {
