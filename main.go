@@ -2053,6 +2053,14 @@ func printAPIKeyHelp() {
 	fmt.Println("   API anahtarı almak için: https://aistudio.google.com/app/apikey")
 }
 
+// waitForEnter keeps a console window opened by double-click visible until the
+// user presses Enter. End of input is not an error.
+func waitForEnter() {
+	if _, err := bufio.NewReader(os.Stdin).ReadBytes('\n'); err != nil && !errors.Is(err, io.EOF) {
+		fmt.Fprintf(os.Stderr, "❌ %s\n", err)
+	}
+}
+
 // ============================================================================
 // MAIN
 // ============================================================================
@@ -2101,7 +2109,7 @@ func run() int {
 			printAPIKeyHelp()
 			fmt.Println()
 			fmt.Print("   Çıkmak için Enter'a basın...")
-			_, _ = bufio.NewReader(os.Stdin).ReadBytes('\n')
+			waitForEnter()
 			return ExitConfigError
 		}
 
@@ -2109,7 +2117,7 @@ func run() int {
 			fmt.Fprintf(os.Stderr, "❌ TUI hatası: %s\n", err)
 			fmt.Println()
 			fmt.Print("Çıkmak için Enter'a basın...")
-			_, _ = bufio.NewReader(os.Stdin).ReadBytes('\n')
+			waitForEnter()
 			return ExitGeneralError
 		}
 		return ExitSuccess

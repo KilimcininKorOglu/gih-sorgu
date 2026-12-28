@@ -960,6 +960,25 @@ func TestRunVersionPrintsVersion(t *testing.T) {
 	}
 }
 
+func TestRunReportsStdinReadError(t *testing.T) {
+	isolate(t)
+	t.Setenv("GEMINI_API_KEY", "")
+	stdin, writer := newPipe(t)
+	closeFile(t, writer)
+	closeFile(t, stdin)
+	oldStdin := os.Stdin
+	os.Stdin = stdin
+	t.Cleanup(func() { os.Stdin = oldStdin })
+
+	code, _, stderr := runCLI(t)
+	if code != ExitConfigError {
+		t.Fatalf("exit code = %d, want %d", code, ExitConfigError)
+	}
+	if !strings.Contains(stderr, os.ErrClosed.Error()) {
+		t.Fatalf("stderr = %q, want the stdin read error %q", stderr, os.ErrClosed)
+	}
+}
+
 func TestRunJSONErrorCodes(t *testing.T) {
 	isolate(t)
 	tests := []struct {
