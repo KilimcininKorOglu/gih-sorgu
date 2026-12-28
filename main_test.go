@@ -169,18 +169,18 @@ func TestLoadEnvFileAt(t *testing.T) {
 // Windows Notepad can save a text file with a UTF-8 byte order mark.
 func TestFilesWithByteOrderMark(t *testing.T) {
 	isolate(t)
-	writeFile(t, ".env", "\ufeffGIH_TEST_BOM=from-file\r\n")
+	writeFile(t, ".env", "\ufeffGEMINI_API_KEY=from-file\r\n")
 	writeFile(t, "comment.txt", "\ufeff# comment\r\nexample.com\r\n")
 	writeFile(t, "sites.txt", "\ufeffexample.com\r\n\r\n# comment\r\n  example.org  \r\n")
-	t.Setenv("GIH_TEST_BOM", "")
+	t.Setenv("GEMINI_API_KEY", "")
 
 	captureOutput(t, func() {
 		if err := loadEnvFileAt(".env"); err != nil {
 			t.Errorf("loadEnvFileAt: %v", err)
 		}
 	})
-	if got := os.Getenv("GIH_TEST_BOM"); got != "from-file" {
-		t.Errorf("GIH_TEST_BOM = %q, want from-file", got)
+	if got := os.Getenv("GEMINI_API_KEY"); got != "from-file" {
+		t.Errorf("GEMINI_API_KEY = %q, want from-file", got)
 	}
 	for file, want := range map[string]string{"comment.txt": "example.com", "sites.txt": "example.com,example.org"} {
 		domains, err := loadDomainsFromFile(file)
@@ -1003,6 +1003,42 @@ func TestRunExitCodesWithoutQuery(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if code, _, _ := runCLI(t, tt.args...); code != tt.want {
 				t.Fatalf("run(%v) = %d, want %d", tt.args, code, tt.want)
+			}
+		})
+	}
+}
+
+// A wrong option must stop the program before it queries anything.
+func TestRunRejectsWrongOptions(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string // text that the error names
+	}{
+		{"unknown option", []string{"example.com", "--jsno"}, "--jsno"},
+		{"unknown short option", []string{"-x", "example.com"}, "-x"},
+		{"option as list file", []string{"--liste", "--resume"}, "--liste"},
+		{"empty list file", []string{"--liste", ""}, "--liste"},
+		{"resume without domains", []string{"--resume"}, "domain"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			useFakeSite(t, site)
+			code, _, stderr := runCLI(t, tt.args...)
+			if code != ExitInvalidArgs || !strings.Contains(stderr, tt.want) {
+				t.Errorf("exit code = %d, stderr = %q; want %d and an error with %q", code, stderr, ExitInvalidArgs, tt.want)
+			}
+
+			code, stdout, _ := runCLI(t, append([]string{"--json"}, tt.args...)...)
+			if code != ExitInvalidArgs {
+				t.Errorf("exit code with --json = %d, want %d", code, ExitInvalidArgs)
+			}
+			assertJSONErrors(t, stdout, ErrorCodeInvalidArgs)
+			if len(site.queries) != 0 {
+				t.Errorf("queries = %v, want none", site.queries)
 			}
 		})
 	}

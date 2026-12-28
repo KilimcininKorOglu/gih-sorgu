@@ -2172,20 +2172,46 @@ func parseArgs() *CLIArgs {
 		case "--resume":
 			args.Resume = true
 		case "--liste":
-			if i+1 < len(osArgs) {
+			if i+1 < len(osArgs) && isValue(osArgs[i+1]) {
 				args.ListFile = osArgs[i+1]
 				i++
 			} else {
-				args.Error = "--liste seçeneği bir dosya adı gerektirir"
+				args.setError("--liste seçeneği bir dosya adı gerektirir")
 			}
 		default:
-			if !strings.HasPrefix(arg, "--") {
-				args.Domains = append(args.Domains, arg)
-			}
+			args.addDomain(arg)
 		}
 	}
 
 	return args
+}
+
+// isValue reports whether an argument is a value and not an option.
+func isValue(arg string) bool {
+	return arg != "" && !strings.HasPrefix(arg, "-")
+}
+
+// addDomain adds a positional argument. No domain starts with a hyphen, so such
+// an argument is a mistyped option.
+func (a *CLIArgs) addDomain(arg string) {
+	if strings.HasPrefix(arg, "-") {
+		a.setError("bilinmeyen seçenek: " + arg)
+		return
+	}
+	a.Domains = append(a.Domains, arg)
+}
+
+// setError keeps the first error of the arguments.
+func (a *CLIArgs) setError(message string) {
+	if a.Error == "" {
+		a.Error = message
+	}
+}
+
+// wantsTUI reports whether the program was started without any argument that
+// needs a query.
+func (a *CLIArgs) wantsTUI() bool {
+	return len(a.Domains) == 0 && a.ListFile == "" && !a.JSONOutput && !a.Resume
 }
 
 // cleanLine removes the surrounding space of a text file line, and the UTF-8
@@ -2312,18 +2338,18 @@ func run() int {
 
 	// Parse arguments
 	args := parseArgs()
+
+	// Set JSON output mode; keep stdout clean for JSON by routing logs to stderr
+	jsonOutputMode = args.JSONOutput
+	logsToStderr = args.JSONOutput
 	if exitCode, done := handleInfoArgs(args); done {
 		return exitCode
 	}
 
 	// No arguments = TUI mode
-	if len(args.Domains) == 0 && args.ListFile == "" {
+	if args.wantsTUI() {
 		return runTUIMode()
 	}
-
-	// Set JSON output mode; keep stdout clean for JSON by routing logs to stderr
-	jsonOutputMode = args.JSONOutput
-	logsToStderr = args.JSONOutput
 	return runQueries(args)
 }
 
@@ -2341,10 +2367,19 @@ func handleInfoArgs(args *CLIArgs) (exitCode int, done bool) {
 		showHelp()
 		return ExitSuccess, true
 	case args.Error != "":
-		fmt.Fprintf(os.Stderr, "❌ %s\n", args.Error)
+		printArgError(args.Error)
 		return ExitInvalidArgs, true
 	}
 	return ExitSuccess, false
+}
+
+// printArgError reports a problem with the arguments in the output mode.
+func printArgError(message string) {
+	if jsonOutputMode {
+		outputJSONError(nil, message, ErrorCodeInvalidArgs)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "❌ %s\n", message)
 }
 
 // runTUIMode runs the interactive mode and returns the exit code.
@@ -2425,11 +2460,7 @@ func collectDomains(args *CLIArgs) ([]string, bool) {
 	if args.ListFile != "" {
 		fileDomains, err := loadDomainsFromFile(args.ListFile)
 		if err != nil {
-			if jsonOutputMode {
-				outputJSONError(nil, err.Error(), ErrorCodeInvalidArgs)
-			} else {
-				fmt.Fprintf(os.Stderr, "❌ %s\n", err)
-			}
+			printArgError(err.Error())
 			return nil, false
 		}
 		args.Domains = append(args.Domains, fileDomains...)
@@ -2437,11 +2468,7 @@ func collectDomains(args *CLIArgs) ([]string, bool) {
 
 	validDomains := filterDomains(args.Domains)
 	if len(validDomains) == 0 {
-		if jsonOutputMode {
-			outputJSONError(nil, "Geçerli domain bulunamadı", ErrorCodeInvalidArgs)
-		} else {
-			fmt.Fprintln(os.Stderr, "❌ Geçerli domain bulunamadı!")
-		}
+		printArgError("Geçerli domain bulunamadı")
 		return nil, false
 	}
 	return validDomains, true
