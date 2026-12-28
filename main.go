@@ -1272,29 +1272,39 @@ func validateDomain(domain string) error {
 
 	labels := strings.Split(d, ".")
 	for _, label := range labels {
-		// Each label: 1-63 characters
-		if len(label) == 0 {
-			return fmt.Errorf("boş etiket (ardışık nokta veya baştaki/sondaki nokta)")
-		}
-		if len(label) > 63 {
-			return fmt.Errorf("etiket çok uzun (maksimum 63 karakter): %q", label)
-		}
-
-		// Cannot start or end with hyphen
-		if label[0] == '-' || label[len(label)-1] == '-' {
-			return fmt.Errorf("etiket tire ile başlayamaz veya bitemez: %q", label)
-		}
-
-		// Only ASCII alphanumeric and hyphen allowed
-		for _, r := range label {
-			if !isASCIILetter(r) && !isASCIIDigit(r) && r != '-' {
-				return fmt.Errorf("etiket geçersiz karakter içeriyor (%q): %q", r, label)
-			}
+		if err := validateLabel(label); err != nil {
+			return err
 		}
 	}
+	return validateTLD(labels[len(labels)-1])
+}
 
-	// TLD validation
-	tld := labels[len(labels)-1]
+// validateLabel checks one dot-separated part of a domain name.
+func validateLabel(label string) error {
+	// Each label: 1-63 characters
+	if len(label) == 0 {
+		return fmt.Errorf("boş etiket (ardışık nokta veya baştaki/sondaki nokta)")
+	}
+	if len(label) > 63 {
+		return fmt.Errorf("etiket çok uzun (maksimum 63 karakter): %q", label)
+	}
+
+	// Cannot start or end with hyphen
+	if label[0] == '-' || label[len(label)-1] == '-' {
+		return fmt.Errorf("etiket tire ile başlayamaz veya bitemez: %q", label)
+	}
+
+	// Only ASCII alphanumeric and hyphen allowed
+	for _, r := range label {
+		if !isASCIILetter(r) && !isASCIIDigit(r) && r != '-' {
+			return fmt.Errorf("etiket geçersiz karakter içeriyor (%q): %q", r, label)
+		}
+	}
+	return nil
+}
+
+// validateTLD checks the last label of a domain name.
+func validateTLD(tld string) error {
 	if len(tld) < 2 {
 		return fmt.Errorf("TLD en az 2 karakter olmalı: %q", tld)
 	}
