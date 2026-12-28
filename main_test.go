@@ -1882,6 +1882,39 @@ func TestTUIEscCancelsRunningRequest(t *testing.T) {
 	}
 }
 
+// The errors go to stderr, without the [N/total] line that names the domain on
+// stdout.
+func TestAttemptMessagesNameTheDomain(t *testing.T) {
+	tests := map[string]func(site *fakeSite){
+		"CAPTCHA download": func(site *fakeSite) { site.captchaStatus = http.StatusForbidden },
+		"Gemini":           func(site *fakeSite) { site.geminiStatus = http.StatusInternalServerError },
+		"query":            func(site *fakeSite) { site.queryHTML = func(string, int) string { return badTokenHTML } },
+		"wrong code":       func(site *fakeSite) { site.queryHTML = func(string, int) string { return wrongCodeHTML } },
+	}
+	for name, breakSite := range tests {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			breakSite(site)
+			useFakeSite(t, site)
+			runner := &batchRunner{cfg: testConfig(), progress: &BatchProgress{}}
+			var failure *attemptFailure
+			stdout, stderr := captureOutput(t, func() { _, failure = runner.attempt(t.Context(), "example.com", 0) })
+			if failure == nil {
+				t.Fatal("attempt succeeded, want a failure")
+			}
+			if !strings.Contains(failure.retryLog, "example.com") {
+				t.Errorf("retry message = %q, want the domain in it", failure.retryLog)
+			}
+			for line := range strings.Lines(stdout + stderr) {
+				if strings.ContainsAny(line, "❌⚠") && !strings.Contains(line, "example.com") {
+					t.Errorf("message = %q, want the domain in it", line)
+				}
+			}
+		})
+	}
+}
+
 func TestBatchKeepsDomainsOfParallelBatch(t *testing.T) {
 	const progressFile = "gih-sorgu-progress.json"
 	for name, options := range map[string][]string{"resume": {"--json", "--resume"}, "new batch": {"--json"}} {

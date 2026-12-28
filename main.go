@@ -2954,48 +2954,45 @@ func (b *batchRunner) queryDomain(ctx context.Context, domain string) bool {
 }
 
 // printAttemptError prints the error of an attempt, unless the user cancelled it.
-func printAttemptError(ctx context.Context, label string, err error) {
+func printAttemptError(ctx context.Context, domain, label string, err error) {
 	if ctx.Err() == nil {
-		fmt.Fprintf(os.Stderr, "❌ %s: %s\n", label, err)
+		fmt.Fprintf(os.Stderr, "❌ %s: %s: %s\n", domain, label, err)
 	}
 }
 
 // attempt runs one CAPTCHA, solve and query round. A Gemini failure keeps the
 // session; every other failure drops it.
 func (b *batchRunner) attempt(ctx context.Context, domain string, retry int) (string, *attemptFailure) {
+	retryLog := fmt.Sprintf("🔄 %s yeniden deneniyor (%d/%d)...", domain, retry+1, MaxRetries)
 	captchaResult, err := getCaptcha(ctx, b.cfg, b.session)
 	if err != nil {
-		printAttemptError(ctx, "CAPTCHA hatası", err)
+		printAttemptError(ctx, domain, "CAPTCHA hatası", err)
 		b.session = nil
-		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry), retryLog: "🔄 Yeniden deneniyor..."}
+		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry), retryLog: retryLog}
 	}
 	b.session = captchaResult.Session
 
 	captchaCode, err := solveCaptchaWithGemini(ctx, captchaResult.ImageBuffer, b.cfg)
 	if err != nil {
-		printAttemptError(ctx, "CAPTCHA çözülemedi", err)
+		printAttemptError(ctx, domain, "CAPTCHA çözülemedi", err)
 		return "", &attemptFailure{
 			err:       err,
 			permanent: isPermanentError(err),
 			delay:     geminiRetryDelay(err, retry),
-			retryLog:  fmt.Sprintf("🔄 Yeniden deneniyor (%d/%d)...", retry+1, MaxRetries),
+			retryLog:  retryLog,
 		}
 	}
 
 	html, err := sorgulaSite(ctx, domain, captchaCode, b.session, b.cfg)
 	if err != nil {
-		printAttemptError(ctx, "Sorgu hatası", err)
+		printAttemptError(ctx, domain, "Sorgu hatası", err)
 		b.session = nil
-		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry), retryLog: "🔄 Yeniden deneniyor..."}
+		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry), retryLog: retryLog}
 	}
 	if isCaptchaError(html) {
-		logln("⚠️ CAPTCHA kodu hatalı!")
+		log("⚠️ %s: CAPTCHA kodu hatalı!\n", domain)
 		b.session = nil
-		return "", &attemptFailure{
-			err:      fmt.Errorf("CAPTCHA kodu hatalı"),
-			delay:    calculateRetryDelay(retry),
-			retryLog: fmt.Sprintf("🔄 Yeni CAPTCHA ile deneniyor (%d/%d)...", retry+1, MaxRetries),
-		}
+		return "", &attemptFailure{err: fmt.Errorf("CAPTCHA kodu hatalı"), delay: calculateRetryDelay(retry), retryLog: retryLog}
 	}
 	return html, nil
 }
