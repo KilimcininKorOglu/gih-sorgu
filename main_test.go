@@ -588,6 +588,8 @@ const (
 	unknownHTML    = `<html><body>beklenmeyen yanıt</body></html>`
 	geminiOK       = `{"candidates":[{"content":{"parts":[{"text":"AB12cd"}]},"finishReason":"STOP"}]}`
 	geminiAuthBody = `{"error":{"code":401,"message":"bad key","status":"UNAUTHENTICATED"}}`
+	// geminiInvalidKeyBody has the form of the real answer to an invalid key.
+	geminiInvalidKeyBody = `{"error":{"code":400,"message":"API key not valid.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}`
 
 	fakeToken = "5bc5fa58"
 	fakePNG   = "\x89PNG\r\n\x1a\nfake"
@@ -1378,6 +1380,7 @@ func TestSolveCaptchaWithGeminiErrors(t *testing.T) {
 		{"quota with retry-after", 429, http.Header{"Retry-After": {"7"}}, fixedBody(`{}`), wantRetryAfter(7 * time.Second)},
 		{"quota without retry-after", 429, nil, fixedBody(`{}`), wantRetryAfter(0)},
 		{"unauthorized", 401, nil, fixedBody(geminiAuthBody), wantPermanent},
+		{"invalid key", 400, nil, fixedBody(geminiInvalidKeyBody), wantPermanent},
 		{"forbidden", 403, nil, fixedBody(`{}`), wantPermanent},
 		{"server error with json message", 500, nil, fixedBody(`{"error":{"message":"backend down","status":"INTERNAL"}}`), wantErrorText("backend down", "INTERNAL")},
 		{"server error with long text", 500, nil, fixedBody(longBody), wantPreview(longBody)},
@@ -1416,6 +1419,8 @@ func TestGeminiFailuresAreAPIErrors(t *testing.T) {
 	}{
 		{"unauthorized", 401, fixedBody(geminiAuthBody), ErrorCodeAPIAuthError},
 		{"forbidden", 403, fixedBody(`{}`), ErrorCodeAPIAuthError},
+		{"invalid key", 400, fixedBody(geminiInvalidKeyBody), ErrorCodeAPIAuthError},
+		{"other bad request", 400, fixedBody(`{"error":{"code":400,"message":"API_KEY_INVALID","status":"INVALID_ARGUMENT","details":["x",{"reason":"OTHER"}]}}`), ErrorCodeAPIError},
 		{"quota", 429, fixedBody(`{}`), ErrorCodeAPIError},
 		{"server error", 500, fixedBody(`{}`), ErrorCodeAPIError},
 		{"truncated answer", 200, geminiBody("AB", "MAX_TOKENS"), ErrorCodeAPIError},

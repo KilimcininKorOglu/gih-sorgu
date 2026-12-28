@@ -207,6 +207,20 @@ type GeminiError struct {
 	} `json:"error"`
 }
 
+// hasReason reports whether an entry of the error details names the reason.
+// Gemini answers an invalid API key with HTTP 400 and this reason.
+func (e *GeminiError) hasReason(reason string) bool {
+	for _, raw := range e.Error.Details {
+		var info struct {
+			Reason string `json:"reason"`
+		}
+		if err := json.Unmarshal(raw, &info); err == nil && info.Reason == reason {
+			return true
+		}
+	}
+	return false
+}
+
 // GeminiStageError marks a failure of the CAPTCHA solving stage, whatever its
 // cause, so the exit code and the error code do not depend on the error text.
 type GeminiStageError struct{ Inner error }
@@ -1734,6 +1748,9 @@ func geminiStatusError(resp *http.Response, body []byte) error {
 		}
 	}
 	detail := fmt.Sprintf("HTTP %d [%s]: %s", resp.StatusCode, geminiErr.Error.Status, geminiErr.Error.Message)
+	if geminiErr.hasReason("API_KEY_INVALID") {
+		return fmt.Errorf("%w: %s", errGeminiAuth, detail)
+	}
 
 	switch resp.StatusCode {
 	case 429:
