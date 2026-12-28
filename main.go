@@ -762,7 +762,7 @@ func NewTUIModel(cfg *Config) TUIModel {
 	ti := textinput.New()
 	ti.Placeholder = "örn: discord.com"
 	ti.Focus()
-	ti.CharLimit = 253
+	ti.CharLimit = 8192 // a pasted address is longer than a domain
 	ti.SetWidth(40)
 	styles := ti.Styles()
 	for _, state := range []*textinput.StyleState{&styles.Focused, &styles.Blurred} {
@@ -1711,12 +1711,20 @@ func normalizeDomain(input string) (string, error) {
 // hostOf returns the host of an address with or without a scheme. An input that
 // is no address comes back unchanged, so the validation names its problem.
 func hostOf(input string) string {
-	address := input
-	if !strings.Contains(input, "://") {
-		address = "//" + input
+	scheme, rest, hasScheme := strings.Cut(input, "://")
+	if !hasScheme || strings.ContainsAny(scheme, "/?#") {
+		scheme, rest, hasScheme = "", input, false
+	}
+	// Only the host matters, so an invalid escape behind it does no harm
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	address := "//" + rest
+	if hasScheme {
+		address = scheme + ":" + address
 	}
 	u, err := url.Parse(address)
-	if err != nil || (u.User != nil && address != input) {
+	if err != nil || (u.User != nil && !hasScheme) {
 		return input
 	}
 	return u.Hostname()

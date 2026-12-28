@@ -85,6 +85,11 @@ func TestRunAcceptsPastedAddresses(t *testing.T) {
 		{"https://TÜRKÇE.com/sayfa", "xn--trke-2oa7j.com"},
 		{"münchen.de", "xn--mnchen-3ya.de"},
 		{"r3---sn.example.com", "r3---sn.example.com"},
+		// Nothing behind the host matters
+		{"https://example.com/100%-indirim", "example.com"},
+		{"https://example.com#50%", "example.com"},
+		{"example.com/a%", "example.com"},
+		{"example.com/?u=https://example.org/", "example.com"},
 		{"user@example.com", ""},
 		{"https://", ""},
 		{"https:///path", ""},
@@ -3599,6 +3604,25 @@ func TestHistoryFileIsPrivateAndKeepsTheDuration(t *testing.T) {
 	// Windows has no such mode bits
 	if mode := info.Mode().Perm(); runtime.GOOS != "windows" && mode != 0600 {
 		t.Errorf("mode of the history file = %o, want 600", mode)
+	}
+}
+
+// A field that cuts the text would query another domain or refuse a valid one.
+func TestTUIKeepsALongPastedAddress(t *testing.T) {
+	longest := strings.Repeat(strings.Repeat("a", 61)+".", 4) + "com"
+	for _, address := range []string{
+		"https://example.com/" + strings.Repeat("%C3%BC", 60),
+		"https://" + longest + "/",
+	} {
+		isolate(t)
+		useFakeSite(t, newFakeSite())
+		m, _ := press(t, NewTUIModel(testConfig()), tea.PasteMsg{Content: address})
+		if got := m.textInput.Value(); got != address {
+			t.Errorf("field holds %d characters, want %d", len(got), len(address))
+		}
+		if m, _ = press(t, m, keyMsg(tea.KeyEnter)); m.state != stateQuerying {
+			t.Errorf("state = %v, want a query:\n%s", m.state, m.render())
+		}
 	}
 }
 
