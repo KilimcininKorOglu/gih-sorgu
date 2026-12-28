@@ -2953,9 +2953,7 @@ func remainingDomains(domains []string, progress *BatchProgress) []string {
 			remaining = append(remaining, d)
 		}
 	}
-	if !jsonOutputMode {
-		fmt.Fprintf(os.Stderr, "📂 Resume: %d/%d domain önceden tamamlanmış, %d kaldı\n", len(domains)-len(remaining), len(domains), len(remaining))
-	}
+	fmt.Fprintf(os.Stderr, "📂 Resume: %d/%d domain önceden tamamlanmış, %d kaldı\n", len(domains)-len(remaining), len(domains), len(remaining))
 	return remaining
 }
 

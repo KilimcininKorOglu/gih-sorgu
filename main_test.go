@@ -2268,6 +2268,12 @@ func TestResumeMessageCountsDomainsOfTheRun(t *testing.T) {
 	if want := "Resume: 1/3 domain önceden tamamlanmış, 2 kaldı"; !strings.Contains(stderr, want) {
 		t.Errorf("stderr does not contain %q:\n%s", want, stderr)
 	}
+
+	// Without the message an empty output looks like a failed run
+	_, stdout, stderr := runCLI(t, "--json", "--resume", "a.example.com", "b.example.com")
+	if want := "Resume: 2/2 domain önceden tamamlanmış, 0 kaldı"; stdout != "" || !strings.Contains(stderr, want) {
+		t.Errorf("stdout = %q, stderr does not contain %q:\n%s", stdout, want, stderr)
+	}
 }
 
 func TestBatchKeepsDomainsOfParallelBatch(t *testing.T) {
