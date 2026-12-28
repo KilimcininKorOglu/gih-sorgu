@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -1289,9 +1290,9 @@ func useFakeSite(t *testing.T, f *fakeSite) {
 func isolate(t *testing.T) {
 	t.Helper()
 	t.Chdir(t.TempDir())
-	oldJSON, oldStderr, oldArgs := jsonOutputMode, logsToStderr, os.Args
+	oldJSON, oldStderr, oldVerbose, oldArgs := jsonOutputMode, logsToStderr, verboseMode, os.Args
 	t.Cleanup(func() {
-		jsonOutputMode, logsToStderr, os.Args = oldJSON, oldStderr, oldArgs
+		jsonOutputMode, logsToStderr, verboseMode, os.Args = oldJSON, oldStderr, oldVerbose, oldArgs
 	})
 	t.Setenv("GEMINI_API_KEY", "test-key")
 	t.Setenv("GEMINI_MODEL", "")
@@ -2061,6 +2062,81 @@ func TestSorgulaSiteReportsRejectedToken(t *testing.T) {
 	}
 	if got := classifyError(err); got != ErrorCodeNetworkError {
 		t.Fatalf("classifyError(%q) = %s, want %s", err, got, ErrorCodeNetworkError)
+	}
+}
+
+// verboseLine matches a line of --verbose: time, level and text.
+var verboseLine = regexp.MustCompile(`(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\S+ (INFO|WARN|ERROR) (.+)$`)
+
+func TestVerboseDescribesRequests(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	useFakeSite(t, site)
+	_, _, quiet := runCLI(t, "--json", "example.com")
+	if lines := verboseLine.FindAllString(quiet, -1); len(lines) != 0 {
+		t.Errorf("output without --verbose holds %q", lines)
+	}
+
+	code, stdout, stderr := runCLI(t, "--json", "--verbose", "example.com")
+	if code != ExitSuccess || len(decodeJSONStream(t, stdout)) != 1 {
+		t.Fatalf("exit code = %d, stdout = %s; want %d and only the result", code, stdout, ExitSuccess)
+	}
+	lines := verboseLine.FindAllStringSubmatch(stderr, -1)
+	// One line for each request with the address, status, size and duration
+	want := []string{
+		fmt.Sprintf(`GET %s%s: HTTP 200, %d byte, \d+ms`, BaseURL, QueryPath, len(sessionHTML)),
+		fmt.Sprintf(`GET %s%s: HTTP 200, %d byte, \d+ms`, BaseURL, CaptchaPath, len(fakePNG)),
+		fmt.Sprintf(`POST https://generativelanguage\.googleapis\.com/\S+: HTTP 200, %d byte, \d+ms`, len(geminiOK)),
+		fmt.Sprintf(`POST %s%s: HTTP 200, %d byte, \d+ms`, BaseURL, QueryPath, len(accessibleHTML)),
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("got %d verbose lines, want one for each of the %d requests:\n%s", len(lines), len(want), stderr)
+	}
+	for i, line := range lines {
+		if !regexp.MustCompile(`^INFO ` + want[i] + `$`).MatchString(line[1] + " " + line[2]) {
+			t.Errorf("line %d = %q, want INFO %s", i, line[0], want[i])
+		}
+	}
+	for _, secret := range []string{"test-key", fakeToken, "sess1", "captcha=c1"} {
+		if strings.Contains(stdout+stderr, secret) {
+			t.Errorf("output holds the secret %q:\n%s", secret, stderr)
+		}
+	}
+}
+
+func TestVerboseMarksFailures(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	site.geminiStatus, site.geminiBody = http.StatusUnauthorized, geminiAuthBody
+	useFakeSite(t, site)
+	code, stdout, stderr := runCLI(t, "--verbose", "example.com")
+	if code != ExitAPIError || verboseLine.MatchString(stdout) {
+		t.Errorf("exit code = %d, stdout = %s; want %d and the verbose lines on stderr", code, stdout, ExitAPIError)
+	}
+	if !regexp.MustCompile(`(?m)^\S+ WARN POST .*HTTP 401`).MatchString(stderr) {
+		t.Errorf("stderr has no WARN line for HTTP 401:\n%s", stderr)
+	}
+	if !regexp.MustCompile(`(?m)^\S+ WARN .*1/3.*bad key`).MatchString(stderr) {
+		t.Errorf("stderr has no WARN line for the failed attempt:\n%s", stderr)
+	}
+
+	site.onQuery = func(context.Context, string) error { return errors.New("connection cut") }
+	verboseMode = true
+	_, stderr = captureOutput(t, func() {
+		if _, err := sorgulaSite(t.Context(), "example.com", fakeCode, &SessionCache{}, testConfig()); err == nil {
+			t.Error("sorgulaSite returned no error for a cut connection")
+		}
+	})
+	if !regexp.MustCompile(`(?m)^\S+ ERROR POST .*connection cut`).MatchString(stderr) {
+		t.Errorf("stderr has no ERROR line for the cut connection:\n%s", stderr)
+	}
+}
+
+// The interactive mode draws on the terminal, so --verbose cannot start it.
+func TestVerboseNeedsADomain(t *testing.T) {
+	isolate(t)
+	if code, _, stderr := runCLI(t, "--verbose"); code != ExitInvalidArgs || !strings.Contains(stderr, "domain bulunamadı") {
+		t.Errorf("exit code = %d, stderr = %s; want %d and the missing domain", code, stderr, ExitInvalidArgs)
 	}
 }
 

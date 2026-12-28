@@ -156,6 +156,7 @@ type CLIArgs struct {
 	ListFile    string
 	JSONOutput  bool
 	Resume      bool
+	Verbose     bool
 	ShowHelp    bool
 	ShowVersion bool
 	Error       string
@@ -305,6 +306,9 @@ var (
 	// logsDisabled drops log() / logln() output. The TUI sets it, because any
 	// line beside the Bubbletea output damages the screen.
 	logsDisabled atomic.Bool
+
+	// verboseMode turns the verbose() lines on (--verbose).
+	verboseMode bool
 
 	// HTTP clients
 	secureClient   *http.Client
@@ -630,6 +634,7 @@ func queryWithRetries(ctx context.Context, attempt func(ctx context.Context, ret
 			return "", ctx.Err()
 		}
 		lastErr = failure.err
+		verbose(levelWarn, "deneme %d/%d başarısız: %s", retry+1, MaxRetries, failure.err)
 		if failure.permanent || retry == MaxRetries-1 {
 			break
 		}
@@ -1265,6 +1270,73 @@ func log(format string, args ...any) {
 // logln prints a diagnostic message with newline, routed to stderr when logsToStderr is set
 func logln(msg string) { log("%s\n", msg) }
 
+// Levels of the --verbose lines
+const (
+	levelInfo  = "INFO"
+	levelWarn  = "WARN"
+	levelError = "ERROR"
+)
+
+// verbose writes a line with the time and a level to stderr in --verbose mode.
+// Never pass a header, a cookie, a form field or a query string to it.
+func verbose(level, format string, args ...any) {
+	if verboseMode {
+		fmt.Fprintf(os.Stderr, "%s %s %s\n", time.Now().Format("2006-01-02T15:04:05.000Z07:00"), level, fmt.Sprintf(format, args...))
+	}
+}
+
+// send sends the request with client. In --verbose mode it describes each
+// request, redirects included.
+func send(client *http.Client, req *http.Request) (*http.Response, error) {
+	if !verboseMode {
+		return client.Do(req)
+	}
+	traced := *client
+	traced.Transport = verboseTransport{client.Transport}
+	return traced.Do(req)
+}
+
+// verboseTransport writes one line for each request that next sends.
+type verboseTransport struct{ next http.RoundTripper }
+
+func (v verboseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	start := time.Now()
+	// The query string of a redirect can hold a session key
+	target := fmt.Sprintf("%s %s://%s%s", req.Method, req.URL.Scheme, req.URL.Host, req.URL.EscapedPath())
+	resp, err := v.next.RoundTrip(req)
+	if err != nil {
+		verbose(levelError, "%s: %s (%s)", target, err, formatDuration(time.Since(start)))
+		return nil, err
+	}
+	resp.Body = &verboseBody{ReadCloser: resp.Body, target: target, status: resp.StatusCode, start: start}
+	return resp, nil
+}
+
+// verboseBody counts the bytes of a response body and writes the line of its
+// request when the body is closed.
+type verboseBody struct {
+	io.ReadCloser
+	target string
+	status int
+	size   int
+	start  time.Time
+}
+
+func (b *verboseBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.size += n
+	return n, err
+}
+
+func (b *verboseBody) Close() error {
+	level := levelInfo
+	if b.status >= http.StatusBadRequest {
+		level = levelWarn
+	}
+	verbose(level, "%s: HTTP %d, %d byte, %s", b.target, b.status, b.size, formatDuration(time.Since(b.start)))
+	return b.ReadCloser.Close()
+}
+
 // ============================================================================
 // UTILITY FUNCTIONS
 // ============================================================================
@@ -1796,7 +1868,7 @@ func getSession(ctx context.Context, cfg *Config) (session *SessionCache, err er
 	}
 	setDefaultHeaders(req, cfg)
 
-	resp, err := insecureClient.Do(req)
+	resp, err := send(insecureClient, req)
 	if err != nil {
 		return nil, fmt.Errorf("oturum isteği başarısız: %s", translateNetworkError(err))
 	}
@@ -1838,7 +1910,7 @@ func getCaptcha(ctx context.Context, cfg *Config, existingSession *SessionCache)
 		return nil, err
 	}
 
-	resp, err := insecureClient.Do(req)
+	resp, err := send(insecureClient, req)
 	if err != nil {
 		return nil, fmt.Errorf("CAPTCHA indirme başarısız: %s", translateNetworkError(err))
 	}
@@ -1934,7 +2006,7 @@ func requestCaptchaCode(ctx context.Context, imageBuffer []byte, cfg *Config) (c
 		return "", err
 	}
 
-	resp, err := secureClient.Do(req)
+	resp, err := send(secureClient, req)
 	if err != nil {
 		return "", fmt.Errorf("Gemini API isteği başarısız: %s", translateNetworkError(err)) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
 	}
@@ -2118,7 +2190,7 @@ func sorgulaSite(ctx context.Context, domain, captchaCode string, session *Sessi
 		req.Header.Set("Cookie", cookieStr)
 	}
 
-	resp, err := insecureClient.Do(req)
+	resp, err := send(insecureClient, req)
 	if err != nil {
 		return "", fmt.Errorf("sorgu başarısız: %s", translateNetworkError(err))
 	}
@@ -2381,6 +2453,8 @@ func parseArgs() *CLIArgs {
 			args.JSONOutput = true
 		case "--resume":
 			args.Resume = true
+		case "--verbose":
+			args.Verbose = true
 		case "--liste":
 			if i+1 < len(osArgs) && isValue(osArgs[i+1]) {
 				args.ListFile = osArgs[i+1]
@@ -2421,7 +2495,7 @@ func (a *CLIArgs) setError(message string) {
 // wantsTUI reports whether the program was started without any argument that
 // needs a query.
 func (a *CLIArgs) wantsTUI() bool {
-	return len(a.Domains) == 0 && a.ListFile == "" && !a.JSONOutput && !a.Resume
+	return len(a.Domains) == 0 && a.ListFile == "" && !a.JSONOutput && !a.Resume && !a.Verbose
 }
 
 // cleanLine removes the surrounding space of a text file line, and the UTF-8
@@ -2473,6 +2547,7 @@ Seçenekler:
   --liste <dosya>     Dosyadan site listesi oku
   --resume            Önceki --liste çalıştırmasından devam et
   --json              JSON formatında çıktı
+  --verbose           İstek ayrıntılarını zaman ve seviye ile stderr'e yaz
   --version, -v       Versiyon bilgisini göster
   --help, -h          Bu yardım mesajını göster
 
@@ -2554,6 +2629,7 @@ func run() int {
 	// Set JSON output mode; keep stdout clean for JSON by routing logs to stderr
 	jsonOutputMode = args.JSONOutput
 	logsToStderr = args.JSONOutput
+	verboseMode = args.Verbose
 	if exitCode, done := handleInfoArgs(args); done {
 		return exitCode
 	}

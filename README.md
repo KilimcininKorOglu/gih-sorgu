@@ -131,6 +131,9 @@ Argümansız çalıştırınca interaktif TUI açılır (Windows'ta exe'ye çift
 # JSON formatında çıktı
 ./gih-sorgu --json example.com
 
+# Sorun incelemek için ayrıntılı çıktı
+./gih-sorgu --verbose example.com
+
 # Yardım ve versiyon
 ./gih-sorgu --help
 ./gih-sorgu --version
@@ -139,6 +142,8 @@ Argümansız çalıştırınca interaktif TUI açılır (Windows'ta exe'ye çift
 Domain yerine tarayıcıdan kopyalanan bir adres de verilebilir. `https://example.com/sayfa` için `example.com` sorgulanır. `türkçe.com` gibi ASCII dışı harf içeren domainler otomatik olarak punycode biçimine (`xn--...`) çevrilir. Aynı kurallar liste dosyasında ve TUI'de de geçerlidir.
 
 Bilinmeyen bir seçenek verilirse program sorgu yapmadan 2 koduyla kapanır.
+
+`--verbose` her HTTP isteği ve her başarısız deneme için stderr'e zaman ve seviye (`INFO`, `WARN`, `ERROR`) içeren bir satır yazar. Satırda istek adresi, HTTP durumu, yanıt boyutu ve süre bulunur. API anahtarı, cookie ve token yazılmaz.
 
 ### Toplu Sorgu ve Devam Etme
 
