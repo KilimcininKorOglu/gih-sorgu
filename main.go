@@ -1012,9 +1012,12 @@ func (m TUIModel) renderHistory() string {
 // render renders one history line
 func (item HistoryItem) render() string {
 	icon := "✅"
-	if item.Error != "" {
+	switch {
+	case item.Error != "":
 		icon = "❌"
-	} else if item.Result != nil && item.Result.EngelliMi {
+	case item.Result != nil && !item.Result.Parsed:
+		icon = "⚠️"
+	case item.Result != nil && item.Result.EngelliMi:
 		icon = "🚫"
 	}
 	timeAgo := formatTimeAgo(item.Timestamp)

@@ -2093,6 +2093,52 @@ func writeFile(t *testing.T, name, content string) {
 	}
 }
 
+func TestHistoryKeepsOneItemPerDomain(t *testing.T) {
+	isolate(t)
+	var items []HistoryItem
+	for i := range maxHistoryItems + 5 {
+		items = upsertHistory(items, HistoryItem{Domain: fmt.Sprintf("d%03d.example.com", i)})
+	}
+	items = upsertHistory(items, HistoryItem{Domain: "D050.example.com", Error: "boom"})
+	if err := saveHistory(items); err != nil {
+		t.Fatalf("saveHistory: %v", err)
+	}
+
+	loaded := loadHistory()
+	if len(loaded) != maxHistoryItems {
+		t.Fatalf("history holds %d items, want %d", len(loaded), maxHistoryItems)
+	}
+	seen := 0
+	for _, item := range loaded {
+		if strings.EqualFold(item.Domain, "d050.example.com") {
+			seen++
+		}
+	}
+	last := loaded[len(loaded)-1]
+	if seen != 1 || last.Domain != "D050.example.com" || last.Error != "boom" {
+		t.Fatalf("domain stored %d times, last item = %+v; want the new item once at the end", seen, last)
+	}
+	if loaded[0].Domain != "d005.example.com" {
+		t.Fatalf("oldest item = %s, want the oldest ones dropped", loaded[0].Domain)
+	}
+}
+
+func TestTUIHistoryMarksEachOutcome(t *testing.T) {
+	m := newTestModel()
+	m.history = []HistoryItem{
+		{Domain: "failed.example.com", Error: "boom", Timestamp: time.Now()},
+		{Domain: "blocked.example.com", Result: &QueryResult{Parsed: true, EngelliMi: true}, Timestamp: time.Now()},
+		{Domain: "open.example.com", Result: &QueryResult{Parsed: true}, Timestamp: time.Now()},
+		{Domain: "unknown.example.com", Result: &QueryResult{}, Timestamp: time.Now()},
+	}
+	view := m.View()
+	for _, want := range []string{"❌ failed.", "🚫 blocked.", "✅ open.", "⚠️ unknown."} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view does not hold %q:\n%s", want, view)
+		}
+	}
+}
+
 func TestCorruptHistoryFallsBackToBackupAndKeepsIt(t *testing.T) {
 	isolate(t)
 	const backup = `{"version":"1","items":[{"domain":"kept.example.com"}]}`
