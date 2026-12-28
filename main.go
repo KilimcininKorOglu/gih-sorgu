@@ -1462,29 +1462,11 @@ func getCaptcha(cfg *Config, existingSession *SessionCache) (result *CaptchaResu
 		session = &SessionCache{Cookies: newCookies, LastUpdate: time.Now()}
 	}
 
-	// Build URL with random parameter
-	captchaURL := fmt.Sprintf("%s%s?rnd=%f", BaseURL, CaptchaPath, rand.Float64()) // #nosec G404 -- cache-buster query param, not security-sensitive
-
 	logln("📥 CAPTCHA indiriliyor...")
 
-	req, err := http.NewRequest("GET", captchaURL, nil)
+	req, err := newCaptchaRequest(cfg, session.Cookies)
 	if err != nil {
 		return nil, err
-	}
-
-	// Establish the shared browser fingerprint, then override the
-	// image-specific headers so all GIH requests share a consistent baseline
-	// (Accept-Language, Sec-Fetch-Site, DNT, etc.).
-	setDefaultHeaders(req, cfg)
-	req.Header.Set("Accept", "image/jpeg")
-	req.Header.Set("Accept-Encoding", "identity") // No compression for images
-	req.Header.Set("Sec-Fetch-Dest", "image")
-	req.Header.Set("Sec-Fetch-Mode", "no-cors")
-
-	// Add cookies (CRITICAL: don't add empty Cookie header)
-	cookieStr := cookiesToString(session.Cookies)
-	if cookieStr != "" {
-		req.Header.Set("Cookie", cookieStr)
 	}
 
 	resp, err := insecureClient.Do(req)
@@ -1510,14 +1492,8 @@ func getCaptcha(cfg *Config, existingSession *SessionCache) (result *CaptchaResu
 		return nil, err
 	}
 
-	// Validate JPEG magic bytes (FF D8)
-	if len(imageData) < 2 || imageData[0] != 0xFF || imageData[1] != 0xD8 {
-		// Check for WAF block
-		preview := string(imageData[:minInt(100, len(imageData))])
-		if strings.Contains(preview, "Request Rejected") {
-			return nil, fmt.Errorf("CAPTCHA isteği WAF tarafından engellendi - cookie sorunu")
-		}
-		return nil, fmt.Errorf("geçersiz CAPTCHA yanıtı: JPEG değil")
+	if err := validateCaptchaImage(imageData); err != nil {
+		return nil, err
 	}
 
 	log("✅ CAPTCHA indirildi: %d bytes\n", len(imageData))
@@ -1526,6 +1502,45 @@ func getCaptcha(cfg *Config, existingSession *SessionCache) (result *CaptchaResu
 		Cookies:     session.Cookies,
 		ImageBuffer: imageData,
 	}, nil
+}
+
+// newCaptchaRequest builds the CAPTCHA image request for a session.
+func newCaptchaRequest(cfg *Config, cookies map[string]*http.Cookie) (*http.Request, error) {
+	// Build URL with random parameter
+	captchaURL := fmt.Sprintf("%s%s?rnd=%f", BaseURL, CaptchaPath, rand.Float64()) // #nosec G404 -- cache-buster query param, not security-sensitive
+
+	req, err := http.NewRequest("GET", captchaURL, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	// Establish the shared browser fingerprint, then override the
+	// image-specific headers so all GIH requests share a consistent baseline
+	// (Accept-Language, Sec-Fetch-Site, DNT, etc.).
+	setDefaultHeaders(req, cfg)
+	req.Header.Set("Accept", "image/jpeg")
+	req.Header.Set("Accept-Encoding", "identity") // No compression for images
+	req.Header.Set("Sec-Fetch-Dest", "image")
+	req.Header.Set("Sec-Fetch-Mode", "no-cors")
+
+	// Add cookies (CRITICAL: don't add empty Cookie header)
+	if cookieStr := cookiesToString(cookies); cookieStr != "" {
+		req.Header.Set("Cookie", cookieStr)
+	}
+	return req, nil
+}
+
+// validateCaptchaImage checks the JPEG magic bytes (FF D8) and tells a WAF
+// block page apart from other invalid responses.
+func validateCaptchaImage(imageData []byte) error {
+	if len(imageData) >= 2 && imageData[0] == 0xFF && imageData[1] == 0xD8 {
+		return nil
+	}
+	preview := string(imageData[:minInt(100, len(imageData))])
+	if strings.Contains(preview, "Request Rejected") {
+		return fmt.Errorf("CAPTCHA isteği WAF tarafından engellendi - cookie sorunu")
+	}
+	return fmt.Errorf("geçersiz CAPTCHA yanıtı: JPEG değil")
 }
 
 // ============================================================================
