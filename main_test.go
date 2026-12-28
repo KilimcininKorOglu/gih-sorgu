@@ -2064,6 +2064,51 @@ func TestSorgulaSiteReportsRejectedToken(t *testing.T) {
 	}
 }
 
+// Anybody in the network path can write the answer of the site, and the program
+// keeps its message in the checkpoint and in the history.
+func TestLongSiteMessagesAreCut(t *testing.T) {
+	for name, char := range map[string]string{"escaped in JSON": ">", "two bytes": "ş"} {
+		long := strings.Repeat(char, 1_000_000)
+		t.Run("result, "+name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			site.queryHTML = func(string, int) string { return resultHTML("✔ Erişilebilir", "✔ Erişilebilir", "info", long) }
+			useFakeSite(t, site)
+			code, stdout, _ := runCLI(t, "--json", "example.com", "example.org")
+			if code != ExitSuccess || len(stdout) > 100_000 {
+				t.Errorf("exit code = %d with %d bytes of output, want %d with a short message", code, len(stdout), ExitSuccess)
+			}
+			info, err := os.Stat("gih-sorgu-progress.json")
+			if err != nil {
+				t.Fatalf("stat checkpoint: %v", err)
+			}
+			if info.Size() > 100_000 {
+				t.Errorf("checkpoint = %d bytes for 2 domains, want below 100 KB", info.Size())
+			}
+			message := deref(parseHTML(site.queryHTML("", 0), "example.com").Mesaj)
+			if message != strings.Repeat(char, 1000)+"…" {
+				t.Errorf("message has %d characters, want the first 1000 and an ellipsis", len([]rune(message)))
+			}
+		})
+		t.Run("form error, "+name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			site.queryHTML = func(string, int) string {
+				return `<div class="alert alert-danger" role="alert"><ul style="margin:0;"><li>` + long + `</li></ul></div>` + sessionHTML
+			}
+			useFakeSite(t, site)
+			captcha, err := getCaptcha(t.Context(), testConfig(), nil)
+			if err != nil {
+				t.Fatalf("getCaptcha returned error: %v", err)
+			}
+			_, err = sorgulaSite(t.Context(), "example.com", fakeCode, captcha.Session, testConfig())
+			if err == nil || !strings.HasSuffix(err.Error(), ": "+strings.Repeat(char, 1000)+"…") {
+				t.Errorf("error has %d characters, want the first 1000 of the message and an ellipsis", len([]rune(fmt.Sprint(err))))
+			}
+		})
+	}
+}
+
 func TestGetCaptchaSendsSessionCookie(t *testing.T) {
 	isolate(t)
 	site := newFakeSite()

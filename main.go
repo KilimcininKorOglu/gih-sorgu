@@ -97,6 +97,7 @@ const (
 	MaxRateLimit = 10000
 
 	MaxHTMLBodySize   = 10 * 1024 * 1024
+	MaxMessageLength  = 1000 // characters; the real messages are a few sentences
 	SessionTTL        = 5 * time.Minute
 	MaxGeminiBodySize = 1 * 1024 * 1024
 	MaxCaptchaSize    = 500 * 1024
@@ -2141,7 +2142,7 @@ func sorgulaSite(ctx context.Context, domain, captchaCode string, session *Sessi
 	}
 
 	html = string(body)
-	if message := firstGroup(formErrorRegex, html); message != nil && !isCaptchaError(html) {
+	if message := siteMessage(formErrorRegex, html); message != nil && !isCaptchaError(html) {
 		return "", fmt.Errorf("sorgu başarısız: %s", *message)
 	}
 	return html, nil
@@ -2177,8 +2178,27 @@ func parseHTML(html, domain string) *QueryResult {
 	// A reviewed block has ✖ before the status, a domain without a review ⚠
 	result.Incelenmemis = strings.Contains(profiles[1][1], "⚠")
 	result.EngelTarihi = firstGroup(engelTarihiRegex, section)
-	result.Mesaj = firstGroup(mesajRegex, section)
+	result.Mesaj = siteMessage(mesajRegex, section)
 	return result
+}
+
+// siteMessage returns the message that re finds in the page, cut after
+// MaxMessageLength characters. The program keeps it in the checkpoint and in
+// the history, and the connection to the site does not prove who wrote it.
+func siteMessage(re *regexp.Regexp, page string) *string {
+	message := firstGroup(re, page)
+	if message == nil {
+		return nil
+	}
+	count := 0
+	for i := range *message {
+		if count == MaxMessageLength {
+			short := strings.Clone((*message)[:i]) + "…"
+			return &short
+		}
+		count++
+	}
+	return message
 }
 
 // profileStatus maps the profile text of the site to its status value.
@@ -2190,13 +2210,14 @@ func profileStatus(text string) string {
 }
 
 // firstGroup returns the trimmed first capture group of re in s, or nil when
-// re does not match.
+// re does not match. It copies the text, because a slice of s would keep the
+// whole page in memory for as long as the result lives.
 func firstGroup(re *regexp.Regexp, s string) *string {
 	matches := re.FindStringSubmatch(s)
 	if len(matches) < 2 {
 		return nil
 	}
-	group := strings.TrimSpace(matches[1])
+	group := strings.Clone(strings.TrimSpace(matches[1]))
 	return &group
 }
 
