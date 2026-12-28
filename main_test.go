@@ -901,7 +901,7 @@ func TestRedirectLoopEnds(t *testing.T) {
 func TestOutputJSONError(t *testing.T) {
 	domain := "example.com"
 	out, _ := captureOutput(t, func() {
-		outputJSONError(&domain, "test error", ErrorCodeNetworkError)
+		outputJSONError(JSONErrorOutput{Domain: &domain, Error: "test error", ErrorCode: ErrorCodeNetworkError})
 	})
 
 	var got JSONErrorOutput
@@ -1882,6 +1882,45 @@ func TestTUIEscCancelsRunningRequest(t *testing.T) {
 	}
 }
 
+// slowTransport waits before each request.
+type slowTransport struct {
+	next  http.RoundTripper
+	delay time.Duration
+}
+
+func (s slowTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	time.Sleep(s.delay)
+	return s.next.RoundTrip(req)
+}
+
+func TestFailedDomainReportsItsDuration(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	site.geminiStatus, site.geminiBody = http.StatusUnauthorized, geminiAuthBody
+	useFakeSite(t, site)
+	secureClient = &http.Client{Transport: slowTransport{site, 30 * time.Millisecond}}
+
+	_, stdout, _ := runCLI(t, "--json", "example.com")
+	object := decodeJSONStream(t, stdout)[0]
+	ms, ok := object["queryDuration"].(float64)
+	if !ok || ms < 30 {
+		t.Errorf("queryDuration = %v, want at least the 30 ms of the slow request", object["queryDuration"])
+	}
+	if want := formatDuration(time.Duration(ms) * time.Millisecond); object["queryDurationFormatted"] != want {
+		t.Errorf("queryDurationFormatted = %v, want %q", object["queryDurationFormatted"], want)
+	}
+	_, _, stderr := runCLI(t, "example.com")
+	if !regexp.MustCompile(`(?m)^❌ example\.com sorgulanırken hata \(\d+ms\): `).MatchString(stderr) {
+		t.Errorf("text output has no duration:\n%s", stderr)
+	}
+
+	t.Setenv("GEMINI_API_KEY", "")
+	_, stdout, _ = runCLI(t, "--json", "example.com")
+	if strings.Contains(stdout, "queryDuration") {
+		t.Errorf("an error without a query reports a duration:\n%s", stdout)
+	}
+}
+
 // The errors go to stderr, without the [N/total] line that names the domain on
 // stdout.
 func TestAttemptMessagesNameTheDomain(t *testing.T) {
@@ -2449,7 +2488,7 @@ func TestGeminiFailuresAreAPIErrors(t *testing.T) {
 			}
 
 			runner := &batchRunner{}
-			captureOutput(t, func() { runner.recordFailure("example.com", err) })
+			captureOutput(t, func() { runner.recordFailure("example.com", err, time.Second) })
 			if runner.exitCode != ExitAPIError || runner.geminiFailures != 1 {
 				t.Errorf("exit code = %d, Gemini failures = %d; want %d and 1", runner.exitCode, runner.geminiFailures, ExitAPIError)
 			}

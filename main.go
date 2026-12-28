@@ -285,11 +285,13 @@ type JSONOutput struct {
 }
 
 type JSONErrorOutput struct {
-	Timestamp string  `json:"timestamp"`
-	Status    bool    `json:"status"`
-	Domain    *string `json:"domain,omitempty"`
-	Error     string  `json:"error"`
-	ErrorCode string  `json:"errorCode,omitempty"`
+	Timestamp              string  `json:"timestamp"`
+	Status                 bool    `json:"status"`
+	QueryDuration          *int64  `json:"queryDuration,omitempty"` // only after a query
+	QueryDurationFormatted *string `json:"queryDurationFormatted,omitempty"`
+	Domain                 *string `json:"domain,omitempty"`
+	Error                  string  `json:"error"`
+	ErrorCode              string  `json:"errorCode,omitempty"`
 }
 
 // ============================================================================
@@ -2448,14 +2450,8 @@ var networkErrorTexts = []string{
 }
 
 // outputJSONError outputs error in JSON format
-func outputJSONError(domain *string, message string, errorCode string) {
-	output := JSONErrorOutput{
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Status:    false,
-		Domain:    domain,
-		Error:     message,
-		ErrorCode: errorCode,
-	}
+func outputJSONError(output JSONErrorOutput) {
+	output.Timestamp = time.Now().UTC().Format(time.RFC3339)
 
 	jsonBytes, err := json.MarshalIndent(output, "", "  ")
 	if err != nil {
@@ -2697,7 +2693,7 @@ func handleInfoArgs(args *CLIArgs) (exitCode int, done bool) {
 // printArgError reports a problem with the arguments in the output mode.
 func printArgError(message string) {
 	if jsonOutputMode {
-		outputJSONError(nil, message, ErrorCodeInvalidArgs)
+		outputJSONError(JSONErrorOutput{Error: message, ErrorCode: ErrorCodeInvalidArgs})
 		return
 	}
 	fmt.Fprintf(os.Stderr, "❌ %s\n", message)
@@ -2747,7 +2743,7 @@ func runQueries(args *CLIArgs) int {
 	cfg, err := loadConfig()
 	if err != nil {
 		if jsonOutputMode {
-			outputJSONError(nil, err.Error(), ErrorCodeConfigError)
+			outputJSONError(JSONErrorOutput{Error: err.Error(), ErrorCode: ErrorCodeConfigError})
 		} else {
 			printConfigError(err)
 		}
@@ -2928,7 +2924,7 @@ func (b *batchRunner) runAll(ctx context.Context, domains []string) bool {
 func reportInterrupted(done, total int) {
 	message := fmt.Sprintf("İptal edildi. %d/%d site tamamlandı.", done, total)
 	if jsonOutputMode {
-		outputJSONError(nil, message, ErrorCodeInterrupted)
+		outputJSONError(JSONErrorOutput{Error: message, ErrorCode: ErrorCodeInterrupted})
 		return
 	}
 	fmt.Fprintf(os.Stderr, "\n⚠️ %s\n", message)
@@ -2946,7 +2942,7 @@ func (b *batchRunner) queryDomain(ctx context.Context, domain string) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		return b.recordFailure(domain, err)
+		return b.recordFailure(domain, err, time.Since(startTime))
 	}
 	queryDuration := time.Since(startTime)
 	b.recordResult(parseHTML(html, domain), queryDuration)
@@ -3052,11 +3048,18 @@ func (b *batchRunner) mergeProgress() {
 
 // recordFailure prints the error of a domain and sets the exit code. It returns
 // false when too many domains in a row failed because of Gemini.
-func (b *batchRunner) recordFailure(domain string, err error) bool {
+func (b *batchRunner) recordFailure(domain string, err error, queryDuration time.Duration) bool {
+	durationMs, durationFormatted := queryDuration.Milliseconds(), formatDuration(queryDuration)
 	if jsonOutputMode {
-		outputJSONError(&domain, err.Error(), classifyError(err))
+		outputJSONError(JSONErrorOutput{
+			QueryDuration:          &durationMs,
+			QueryDurationFormatted: &durationFormatted,
+			Domain:                 &domain,
+			Error:                  err.Error(),
+			ErrorCode:              classifyError(err),
+		})
 	} else {
-		fmt.Fprintf(os.Stderr, "❌ %s sorgulanırken hata: %s\n", domain, err)
+		fmt.Fprintf(os.Stderr, "❌ %s sorgulanırken hata (%s): %s\n", domain, durationFormatted, err)
 	}
 
 	if !isGeminiError(err) {

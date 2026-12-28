@@ -222,11 +222,15 @@ Hata durumunda makine tarafından okunabilir bir hata nesnesi döner:
 {
   "timestamp": "2024-12-06T12:00:00Z",
   "status": false,
+  "queryDuration": 3200,
+  "queryDurationFormatted": "3.20s",
   "domain": "example.com",
   "error": "Gemini API isteği başarısız: ...",
   "errorCode": "API_ERROR"
 }
 ```
+
+`domain`, `queryDuration` ve `queryDurationFormatted` yalnız bir domain'in sorgusuna ait hatalarda bulunur.
 
 | errorCode             | Anlam                                                    |
 |-----------------------|----------------------------------------------------------|
