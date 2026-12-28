@@ -3225,6 +3225,48 @@ func TestCorruptHistoryFallsBackToBackupAndKeepsIt(t *testing.T) {
 	}
 }
 
+func TestLoadConfigModelTokensAndUserAgent(t *testing.T) {
+	tests := []struct {
+		name, model, tokens, userAgent string
+		want                           Config
+	}{
+		{"unset", "", "", "", Config{GeminiModel: "gemini-3.5-flash-lite", GeminiMaxTokens: 256, UserAgent: DefaultUserAgent}},
+		{"set", "gemini-test", "100", "Test/1.0", Config{GeminiModel: "gemini-test", GeminiMaxTokens: 100, UserAgent: "Test/1.0"}},
+		{"tokens are no number", "", "many", "", Config{GeminiModel: "gemini-3.5-flash-lite", GeminiMaxTokens: 256, UserAgent: DefaultUserAgent}},
+		{"tokens above the limit", "", "8193", "", Config{GeminiModel: "gemini-3.5-flash-lite", GeminiMaxTokens: 8192, UserAgent: DefaultUserAgent}},
+		{"tokens below the limit", "", "-5", "", Config{GeminiModel: "gemini-3.5-flash-lite", GeminiMaxTokens: 1, UserAgent: DefaultUserAgent}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			t.Setenv("GEMINI_MODEL", tt.model)
+			t.Setenv("GEMINI_MAX_TOKENS", tt.tokens)
+			t.Setenv("USER_AGENT", tt.userAgent)
+			tt.want.GeminiAPIKey, tt.want.RateLimitDelay = "test-key", 1
+			got, err := loadConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if *got != tt.want {
+				t.Errorf("config = %+v, want %+v", *got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRunReadsEnvFileOfWorkingDirectory(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	useFakeSite(t, site)
+	t.Setenv("GEMINI_API_KEY", "")
+	if err := os.WriteFile(".env", []byte("GEMINI_API_KEY=key-from-file\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runCLI(t, "--json", "example.com"); code != ExitSuccess || site.geminiAPIKey != "key-from-file" {
+		t.Errorf("exit code = %d with the key %q, want %d with the key of the file:\n%s", code, site.geminiAPIKey, ExitSuccess, stderr)
+	}
+}
+
 func TestLoadConfigRateLimitDelay(t *testing.T) {
 	tests := []struct {
 		name  string
