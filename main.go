@@ -2270,7 +2270,7 @@ func runQueries(args *CLIArgs) int {
 	}
 	if args.Resume {
 		if loaded, err := loadBatchProgress(progressFile); err == nil {
-			progress = loaded
+			progress = completedOnly(loaded)
 			validDomains = remainingDomains(validDomains, progress)
 		}
 	}
@@ -2354,15 +2354,34 @@ func filterDomains(domains []string) []string {
 	return validDomains
 }
 
-// remainingDomains returns the domains that progress does not hold yet.
+// completedOnly returns progress without unreadable results, which version 1.1.3
+// and older stored as completed.
+func completedOnly(progress *BatchProgress) *BatchProgress {
+	completed := &BatchProgress{}
+	for _, r := range progress.Results {
+		if r != nil && r.Parsed {
+			completed.add(r)
+		}
+	}
+	return completed
+}
+
+// add records a readable result as completed.
+func (bp *BatchProgress) add(result *QueryResult) {
+	bp.Domains = append(bp.Domains, result.Domain)
+	bp.Results = append(bp.Results, result)
+}
+
+// remainingDomains returns the domains that progress does not hold yet
+// (case-insensitive).
 func remainingDomains(domains []string, progress *BatchProgress) []string {
 	completed := make(map[string]bool, len(progress.Domains))
 	for _, d := range progress.Domains {
-		completed[d] = true
+		completed[strings.ToLower(d)] = true
 	}
 	var remaining []string
 	for _, d := range domains {
-		if !completed[d] {
+		if !completed[strings.ToLower(d)] {
 			remaining = append(remaining, d)
 		}
 	}
@@ -2437,7 +2456,7 @@ func (b *batchRunner) queryDomain(ctx context.Context, domain string) bool {
 		return b.recordFailure(domain, err)
 	}
 	queryDuration := time.Since(startTime)
-	b.recordResult(domain, parseHTML(html, domain), queryDuration)
+	b.recordResult(parseHTML(html, domain), queryDuration)
 	return true
 }
 
@@ -2481,19 +2500,29 @@ func (b *batchRunner) attempt(ctx context.Context, domain string, retry int) (st
 	return html, nil
 }
 
-// recordResult saves and prints the result of a domain.
-func (b *batchRunner) recordResult(domain string, result *QueryResult, queryDuration time.Duration) {
+// recordResult prints the result of a domain and saves a readable one as
+// completed. An unreadable result stays open for --resume and sets the exit
+// code, unless a failed domain already set it.
+func (b *batchRunner) recordResult(result *QueryResult, queryDuration time.Duration) {
 	b.geminiFailures = 0
 	b.results = append(b.results, result)
-	b.progress.Domains = append(b.progress.Domains, domain)
-	b.progress.Results = append(b.progress.Results, result)
-	if err := saveBatchProgress(b.progressFile, b.progress); err != nil {
-		logln("⚠️ İlerleme kaydedilemedi")
+	if result.Parsed {
+		b.saveCompleted(result)
+	} else if b.exitCode == ExitSuccess {
+		b.exitCode = ExitGeneralError
 	}
 	if jsonOutputMode {
 		outputJSON(result, queryDuration)
 	} else {
 		printResult(result, queryDuration)
+	}
+}
+
+// saveCompleted adds a result to the progress file.
+func (b *batchRunner) saveCompleted(result *QueryResult) {
+	b.progress.add(result)
+	if err := saveBatchProgress(b.progressFile, b.progress); err != nil {
+		log("⚠️ İlerleme kaydedilemedi: %s\n", err)
 	}
 }
 

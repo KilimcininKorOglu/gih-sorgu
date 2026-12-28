@@ -1118,6 +1118,56 @@ func TestRunResumeSkipsCompletedDomains(t *testing.T) {
 	}
 }
 
+func TestRunResumeQueriesUnreadableResultsAgain(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	site.queryHTML = func(domain string, _ int) string {
+		if domain == "example.org" {
+			return unknownHTML
+		}
+		return accessibleHTML
+	}
+	useFakeSite(t, site)
+	if code, _, _ := runCLI(t, "--json", "example.com", "example.org"); code != ExitGeneralError {
+		t.Errorf("exit code = %d, want %d for an unreadable answer", code, ExitGeneralError)
+	}
+
+	site.queries = nil
+	site.queryHTML = func(string, int) string { return accessibleHTML }
+	if code, _, _ := runCLI(t, "--json", "--resume", "example.com", "example.org"); code != ExitSuccess {
+		t.Errorf("resume exit code = %d, want %d", code, ExitSuccess)
+	}
+	if got := strings.Join(site.queries, ","); got != "example.org" {
+		t.Errorf("resume queried %q, want only the domain with the unreadable answer", got)
+	}
+}
+
+// Version 1.1.3 and older stored unreadable results as completed.
+func TestRunResumeIgnoresUnreadableResultsOfOldProgressFile(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	useFakeSite(t, site)
+	old := &BatchProgress{
+		Domains: []string{"example.com", "example.org"},
+		Results: []*QueryResult{{Domain: "example.com"}, {Domain: "example.org", Parsed: true}},
+	}
+	if err := saveBatchProgress("gih-sorgu-progress.json", old); err != nil {
+		t.Fatalf("save progress: %v", err)
+	}
+
+	runCLI(t, "--json", "--resume", "example.com", "example.org")
+	if got := strings.Join(site.queries, ","); got != "example.com" {
+		t.Fatalf("queried %q, want only the domain with the unreadable result", got)
+	}
+	bp, err := loadBatchProgress("gih-sorgu-progress.json")
+	if err != nil {
+		t.Fatalf("load progress: %v", err)
+	}
+	if got := strings.Join(bp.Domains, ","); got != "example.org,example.com" {
+		t.Fatalf("progress domains = %q, want each domain once", got)
+	}
+}
+
 func TestBatchStopsBeforeNextDomainWhenCancelled(t *testing.T) {
 	isolate(t)
 	useFakeSite(t, newFakeSite())
@@ -1158,8 +1208,8 @@ func TestRunTextSummaryCountsResults(t *testing.T) {
 	useFakeSite(t, site)
 
 	code, stdout, _ := runCLI(t, "example.com", "example.org", "example.net")
-	if code != ExitSuccess {
-		t.Fatalf("exit code = %d, want %d", code, ExitSuccess)
+	if code != ExitGeneralError {
+		t.Fatalf("exit code = %d, want %d because one answer was not readable", code, ExitGeneralError)
 	}
 	for _, want := range []string{"Engelli: 1", "Erişilebilir: 1", "Bilinmiyor: 1"} {
 		if !strings.Contains(stdout, want) {
