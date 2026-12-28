@@ -1521,6 +1521,10 @@ func isASCIIDigit(r rune) bool {
 // its punycode form.
 func normalizeDomain(input string) (string, error) {
 	domain := hostOf(strings.TrimSpace(input))
+	// The idna package turns invalid bytes into a different valid name
+	if !utf8.ValidString(domain) {
+		return "", errors.New("metin UTF-8 biçiminde değil, dosyayı UTF-8 olarak kaydedin")
+	}
 	if !isASCII(domain) {
 		ascii, err := idna.Lookup.ToASCII(domain)
 		if err != nil {

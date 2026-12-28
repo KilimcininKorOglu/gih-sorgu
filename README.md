@@ -244,6 +244,8 @@ example.org
 example.net
 ```
 
+Dosya UTF-8 olarak kaydedilmelidir. Başka bir kodlamayla yazılmış ASCII dışı domainler uyarıyla atlanır.
+
 ## Exit Kodları
 
 | Kod | Anlam                                                    |

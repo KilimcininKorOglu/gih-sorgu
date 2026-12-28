@@ -89,6 +89,9 @@ func TestRunAcceptsPastedAddresses(t *testing.T) {
 		{"example.com&domain_name=example.org", ""},
 		{"exa\u200bmple..com", ""},
 		{"http://%zz/", ""},
+		// Windows-1254, the ANSI encoding of a Turkish Windows
+		{"t\xfcrk\xe7e.example.com", ""},
+		{"https://\xfdstanbul.example.com/", ""},
 	}
 
 	for _, tt := range tests {
