@@ -502,6 +502,46 @@ func isPermanentError(err error) bool {
 	return strings.Contains(errStr, "yetkilendirme hatası") || strings.Contains(errStr, "authorization")
 }
 
+// geminiRetryDelay returns the wait after a failed Gemini call, preferring the
+// delay the server asked for.
+func geminiRetryDelay(err error) time.Duration {
+	if rae, ok := errors.AsType[*RetryAfterError](err); ok {
+		return rae.RetryAfter
+	}
+	return RetryDelay
+}
+
+// attemptFailure describes a failed query attempt and how to go on after it.
+type attemptFailure struct {
+	err       error
+	permanent bool          // stop without another attempt
+	delay     time.Duration // wait before the next attempt
+	retryLog  string        // logged before the wait when not empty
+}
+
+// queryWithRetries runs attempt up to MaxRetries times and returns the HTML of
+// the first success, or the error of the last attempt.
+func queryWithRetries(attempt func(retry int) (string, *attemptFailure)) (string, error) {
+	var lastErr error
+	for retry := range MaxRetries {
+		html, failure := attempt(retry)
+		if failure == nil {
+			return html, nil
+		}
+		lastErr = failure.err
+		if failure.permanent {
+			break
+		}
+		if retry < MaxRetries-1 {
+			if failure.retryLog != "" {
+				logln(failure.retryLog)
+			}
+			time.Sleep(failure.delay)
+		}
+	}
+	return "", lastErr
+}
+
 // upsertHistory adds or updates a domain in history (unique by domain, moves to end on update)
 func upsertHistory(items []HistoryItem, newItem HistoryItem) []HistoryItem {
 	// Find existing domain (case-insensitive)
@@ -708,66 +748,41 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m TUIModel) queryDomain(domain string) tea.Cmd {
 	return func() tea.Msg {
 		startTime := time.Now()
-		var lastErr error
-
-		for retry := range MaxRetries {
-			// Get CAPTCHA
-			captchaResult, err := getCaptcha(m.config, nil)
-			if err != nil {
-				lastErr = err
-				if retry < MaxRetries-1 {
-					time.Sleep(calculateRetryDelay(retry))
-				}
-				continue
-			}
-
-			// Solve CAPTCHA
-			captchaCode, err := solveCaptchaWithGemini(captchaResult.ImageBuffer, m.config)
-			if err != nil {
-				lastErr = err
-				if isPermanentError(err) {
-					break
-				}
-				if retry < MaxRetries-1 {
-					delay := RetryDelay
-					if rae, ok := errors.AsType[*RetryAfterError](err); ok {
-						delay = rae.RetryAfter
-					}
-					time.Sleep(delay)
-				}
-				continue
-			}
-
-			// Query domain
-			html, err := sorgulaSite(domain, captchaCode, captchaResult.Cookies, m.config)
-			if err != nil {
-				lastErr = err
-				if retry < MaxRetries-1 {
-					time.Sleep(calculateRetryDelay(retry))
-				}
-				continue
-			}
-
-			// Check for CAPTCHA error
-			if isCaptchaError(html) {
-				lastErr = fmt.Errorf("CAPTCHA kodu hatalı")
-				if retry < MaxRetries-1 {
-					time.Sleep(calculateRetryDelay(retry))
-				}
-				continue
-			}
-
-			// Success
-			result := parseHTML(html, domain)
-			return QueryMsg{
-				Domain:   domain,
-				Result:   result,
-				Duration: time.Since(startTime),
-			}
+		html, err := queryWithRetries(func(retry int) (string, *attemptFailure) {
+			return m.attemptQuery(domain, retry)
+		})
+		if err != nil {
+			return QueryMsg{Domain: domain, Error: err}
 		}
-
-		return QueryMsg{Domain: domain, Error: lastErr}
+		result := parseHTML(html, domain)
+		return QueryMsg{
+			Domain:   domain,
+			Result:   result,
+			Duration: time.Since(startTime),
+		}
 	}
+}
+
+// attemptQuery runs one silent CAPTCHA, solve and query round with a new session.
+func (m TUIModel) attemptQuery(domain string, retry int) (string, *attemptFailure) {
+	captchaResult, err := getCaptcha(m.config, nil)
+	if err != nil {
+		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry)}
+	}
+
+	captchaCode, err := solveCaptchaWithGemini(captchaResult.ImageBuffer, m.config)
+	if err != nil {
+		return "", &attemptFailure{err: err, permanent: isPermanentError(err), delay: geminiRetryDelay(err)}
+	}
+
+	html, err := sorgulaSite(domain, captchaCode, captchaResult.Cookies, m.config)
+	if err != nil {
+		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry)}
+	}
+	if isCaptchaError(html) {
+		return "", &attemptFailure{err: fmt.Errorf("CAPTCHA kodu hatalı"), delay: calculateRetryDelay(retry)}
+	}
+	return html, nil
 }
 
 // View implements tea.Model
