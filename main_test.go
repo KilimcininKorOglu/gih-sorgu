@@ -617,6 +617,43 @@ func setProxyEnv(t *testing.T, httpsProxy, noProxy string) {
 	t.Setenv("NO_PROXY", noProxy)
 }
 
+// closedAddress returns an address of this machine that refuses connections.
+func closedAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return listener.Addr().String()
+}
+
+// requestError sends a request that must fail and returns its error.
+func requestError(t *testing.T, client *http.Client, address string) error {
+	t.Helper()
+	resp, err := client.Get(address)
+	if err == nil {
+		t.Fatalf("GET %s succeeded, want an error (%v)", address, resp.Body.Close())
+	}
+	return err
+}
+
+func TestRefusedConnectionNamesTheProxy(t *testing.T) {
+	address := closedAddress(t)
+	client := loopbackOnly(t, insecureClient)
+
+	setProxyEnv(t, "http://"+address, "")
+	if text := translateNetworkError(requestError(t, client, BaseURL)); !strings.Contains(text, "proxy") {
+		t.Errorf("text for a stopped proxy = %q, want it to name the proxy", text)
+	}
+	// A request to this machine never goes through the proxy
+	if text := translateNetworkError(requestError(t, client, "https://"+address)); !strings.Contains(text, "sunucu bağlantıyı reddetti") {
+		t.Errorf("text for a stopped server = %q, want it to name the server", text)
+	}
+}
+
 // loopbackOnly returns a copy of client that can only connect to this machine.
 func loopbackOnly(t *testing.T, client *http.Client) *http.Client {
 	t.Helper()

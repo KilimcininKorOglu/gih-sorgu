@@ -574,6 +574,11 @@ func translateNetworkError(err error) string {
 		return ""
 	}
 
+	// net/http marks a failed connection to the proxy with this operation
+	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "proxyconnect" {
+		return "proxy sunucusuna bağlanılamadı, proxy adresini kontrol edin"
+	}
+
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return "istek zaman aşımına uğradı, daha sonra tekrar deneyin"
