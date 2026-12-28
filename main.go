@@ -728,7 +728,8 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // handleKey applies a key press. A key that is not handled also goes to the
-// text input, so history keys such as k and j stay typeable.
+// text input. No letter is a command, because every letter belongs to the
+// domain.
 func (m TUIModel) handleKey(key string) (next TUIModel, cmd tea.Cmd, handled bool) {
 	// Reset tab cycle on any key except tab itself
 	if key != "tab" {
@@ -747,9 +748,9 @@ func (m TUIModel) handleKey(key string) (next TUIModel, cmd tea.Cmd, handled boo
 		return m.handleEnter()
 	case "tab":
 		return m.selectNextHistory(), nil, false
-	case "up", "k":
+	case "up":
 		return m.scrollHistory(1), nil, false
-	case "down", "j":
+	case "down":
 		return m.scrollHistory(-1), nil, false
 	}
 	return m, nil, false

@@ -1929,9 +1929,20 @@ func TestTUIScrollHistory(t *testing.T) {
 	if m.historyOffset != oldest-1 {
 		t.Fatalf("offset after growing and scrolling down = %d, want %d", m.historyOffset, oldest-1)
 	}
-	m, _ = press(t, m, runeMsg("k"))
-	if m.textInput.Value() != "k" {
-		t.Fatalf("input = %q, want the typed letter k", m.textInput.Value())
+}
+
+func TestTUITypingDoesNotScrollHistory(t *testing.T) {
+	var domains []string
+	for i := range 30 {
+		domains = append(domains, fmt.Sprintf("d%02d.example.com", i))
+	}
+	m := newTestModel(domains...)
+	m.historyOffset = 5
+	for _, letter := range []string{"k", "k", "j"} {
+		m, _ = press(t, m, runeMsg(letter))
+	}
+	if m.textInput.Value() != "kkj" || m.historyOffset != 5 {
+		t.Fatalf("input = %q, offset = %d; want kkj and an unmoved history", m.textInput.Value(), m.historyOffset)
 	}
 }
 

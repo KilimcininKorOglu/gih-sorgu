@@ -93,13 +93,13 @@ Argümansız çalıştırınca interaktif TUI açılır (Windows'ta exe'ye çift
 
 **TUI Kontrolleri:**
 
-| Tuş           | Giriş ekranı                     | Sorgu sırasında                  | Sonuç / hata ekranı |
-|---------------|----------------------------------|----------------------------------|---------------------|
-| `Enter`       | Domain'i sorgular                | -                                | Girişe döner        |
-| `Tab`         | Geçmişten seçer (yeniden eskiye) | -                                | -                   |
-| `↑/↓` (`k/j`) | Geçmiş listesini kaydırır        | -                                | -                   |
-| `Esc`         | Programdan çıkar                 | Sorguyu iptal eder, girişe döner | Girişe döner        |
-| `Ctrl+C`      | Programdan çıkar                 | Programdan çıkar                 | Programdan çıkar    |
+| Tuş      | Giriş ekranı                     | Sorgu sırasında                  | Sonuç / hata ekranı |
+|----------|----------------------------------|----------------------------------|---------------------|
+| `Enter`  | Domain'i sorgular                | -                                | Girişe döner        |
+| `Tab`    | Geçmişten seçer (yeniden eskiye) | -                                | -                   |
+| `↑/↓`    | Geçmiş listesini kaydırır        | -                                | -                   |
+| `Esc`    | Programdan çıkar                 | Sorguyu iptal eder, girişe döner | Girişe döner        |
+| `Ctrl+C` | Programdan çıkar                 | Programdan çıkar                 | Programdan çıkar    |
 
 ### CLI Modu
 
