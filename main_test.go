@@ -5,13 +5,19 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestIsValidDomain(t *testing.T) {
@@ -34,6 +40,12 @@ func TestIsValidDomain(t *testing.T) {
 		{name: "too long label", domain: strings.Repeat("a", 64) + ".com", want: false},
 		{name: "turkish chars", domain: "çalışma.com", want: false},
 		{name: "german umlaut", domain: "münchen.de", want: false},
+		{name: "too long domain", domain: strings.Repeat("abcdefghij.", 23) + "com", want: false},
+		{name: "max length label", domain: strings.Repeat("a", 63) + ".com", want: true},
+		{name: "punycode tld", domain: "example.xn--p1ai", want: true},
+		{name: "uppercase", domain: "EXAMPLE.COM", want: true},
+		{name: "space inside", domain: "exa mple.com", want: false},
+		{name: "digit in tld", domain: "example.c0m", want: false},
 	}
 
 	for _, tt := range tests {
@@ -508,6 +520,13 @@ func TestClassifyError(t *testing.T) {
 		{"query refused", errors.New("sorgu başarısız: sunucu bağlantıyı reddetti, daha sonra tekrar deneyin"), ErrorCodeNetworkError},
 		{"waf blocked", errors.New("CAPTCHA isteği WAF tarafından engellendi - cookie sorunu"), ErrorCodeNetworkError},
 		{"general", errors.New("something else"), ErrorCodeGeneralError},
+		{"english authorization", errors.New("Gemini API: authorization required"), ErrorCodeAPIAuthError},
+		{"session request", errors.New("oturum isteği başarısız: bağlantı sıfırlandı"), ErrorCodeNetworkError},
+		{"session status", errors.New("oturum başarısız: HTTP 500"), ErrorCodeNetworkError},
+		{"bare timeout", errors.New("istek zaman aşımına uğradı"), ErrorCodeNetworkError},
+		{"bare dns", errors.New("sunucuya ulaşılamıyor"), ErrorCodeNetworkError},
+		{"not jpeg", errors.New("geçersiz CAPTCHA yanıtı: JPEG değil"), ErrorCodeNetworkError},
+		{"gemini before network text", errors.New("Gemini API isteği başarısız: sunucuya ulaşılamıyor"), ErrorCodeAPIError},
 	}
 
 	for _, tt := range tests {
@@ -517,4 +536,1009 @@ func TestClassifyError(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseHTMLFallbacks(t *testing.T) {
+	tests := []struct {
+		name     string
+		html     string
+		want     QueryResult
+		wantDate string
+		wantMsg  string
+	}{
+		{
+			name:     "blocked by image with date and message",
+			html:     blockedHTML,
+			want:     QueryResult{AileProfili: "engelli", CocukProfili: "engelli", EngelliMi: true, Parsed: true},
+			wantDate: "2024-10-20 22:34:15",
+			wantMsg:  "Engelli.",
+		},
+		{
+			name:    "accessible by image only",
+			html:    `<img src="/assets/success.png"><div class="success"> Açık. </div>`,
+			want:    QueryResult{AileProfili: "erisim", CocukProfili: "erisim", Parsed: true},
+			wantMsg: "Açık.",
+		},
+		{
+			name: "both profiles accessible",
+			html: `<td id="profile"><img src="/assets/success.png"></td>
+				<td id="profile"><img src="/assets/success.png"></td>
+				<div class="success">Açık.</div>`,
+			want:    QueryResult{AileProfili: "erisim", CocukProfili: "erisim", Parsed: true},
+			wantMsg: "Açık.",
+		},
+		{
+			name: "both profiles blocked",
+			html: `<td id="profile"><img src="/assets/error.png"></td>
+				<td id="profile"><img src="/assets/error.png"></td>
+				görüntülenememektedir. (2025-01-02 03:04:05)`,
+			want:     QueryResult{AileProfili: "engelli", CocukProfili: "engelli", EngelliMi: true, Parsed: true},
+			wantDate: "2025-01-02 03:04:05",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := parseHTML(tt.html, "example.com")
+			tt.want.Domain = "example.com"
+			assertQueryResult(t, got, tt.want, tt.wantDate, tt.wantMsg)
+		})
+	}
+}
+
+// assertQueryResult compares a parsed result with the wanted fields; an empty
+// wantDate or wantMsg means the pointer must be nil.
+func assertQueryResult(t *testing.T, got *QueryResult, want QueryResult, wantDate, wantMsg string) {
+	t.Helper()
+	if got.Domain != want.Domain || got.AileProfili != want.AileProfili || got.CocukProfili != want.CocukProfili ||
+		got.EngelliMi != want.EngelliMi || got.Parsed != want.Parsed {
+		t.Fatalf("result = %+v, want %+v", *got, want)
+	}
+	if deref(got.EngelTarihi) != wantDate {
+		t.Fatalf("EngelTarihi = %q, want %q", deref(got.EngelTarihi), wantDate)
+	}
+	if deref(got.Mesaj) != wantMsg {
+		t.Fatalf("Mesaj = %q, want %q", deref(got.Mesaj), wantMsg)
+	}
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func TestLoadEnvFileAtEdgeCases(t *testing.T) {
+	t.Run("missing file is not an error", func(t *testing.T) {
+		if err := loadEnvFileAt(filepath.Join(t.TempDir(), ".env")); err != nil {
+			t.Fatalf("loadEnvFileAt on a missing file returned %v, want nil", err)
+		}
+	})
+
+	t.Run("quotes, spaces and empty keys", func(t *testing.T) {
+		envPath := filepath.Join(t.TempDir(), ".env")
+		content := "GIH_TEST_SINGLE='single value'\n=orphan\n  GIH_TEST_SPACED  =  spaced  \nGIH_TEST_EQ=a=b\n"
+		if err := os.WriteFile(envPath, []byte(content), 0600); err != nil {
+			t.Fatalf("write env file: %v", err)
+		}
+		want := map[string]string{"GIH_TEST_SINGLE": "single value", "GIH_TEST_SPACED": "spaced", "GIH_TEST_EQ": "a=b"}
+		for key := range want {
+			t.Setenv(key, "")
+		}
+		if err := loadEnvFileAt(envPath); err != nil {
+			t.Fatalf("loadEnvFileAt returned error: %v", err)
+		}
+		for key, value := range want {
+			if got := os.Getenv(key); got != value {
+				t.Fatalf("%s = %q, want %q", key, got, value)
+			}
+		}
+	})
+}
+
+// ============================================================================
+// FAKE GIH AND GEMINI SERVERS
+// ============================================================================
+
+const (
+	accessibleHTML = `<table id="tbl_sorgu"><tr><td><img src="/assets/success.png"></td></tr></table><div class="success">Erişilebilir.</div>`
+	blockedHTML    = `<img src="/assets/error.png"><div class="error">Engelli.</div> görüntülenememektedir. (2024-10-20 22:34:15)`
+	unknownHTML    = `<html><body>beklenmeyen yanıt</body></html>`
+	geminiOK       = `{"candidates":[{"content":{"parts":[{"text":"AB12cd"}]},"finishReason":"STOP"}]}`
+	geminiAuthBody = `{"error":{"code":401,"message":"bad key","status":"UNAUTHENTICATED"}}`
+)
+
+// fakeSite stands in for guvenlinet.org.tr and the Gemini API. It records the
+// requests it gets so tests can check retry and session behavior.
+type fakeSite struct {
+	mu            sync.Mutex
+	sessionStatus int
+	captchaStatus int
+	captchaBody   string
+	geminiStatus  int
+	geminiHeader  http.Header
+	geminiBody    string
+	queryHTML     func(domain string, call int) string
+
+	sessionCalls   int
+	geminiCalls    int
+	queries        []string
+	captchaCookies []string
+	geminiAPIKey   string
+	geminiPath     string
+}
+
+func newFakeSite() *fakeSite {
+	return &fakeSite{
+		sessionStatus: http.StatusOK,
+		captchaStatus: http.StatusOK,
+		captchaBody:   "\xff\xd8fake-jpeg",
+		geminiStatus:  http.StatusOK,
+		geminiBody:    geminiOK,
+		queryHTML:     func(string, int) string { return accessibleHTML },
+	}
+}
+
+func (f *fakeSite) RoundTrip(req *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if req.URL.Host == "generativelanguage.googleapis.com" {
+		return f.gemini(req)
+	}
+	switch req.URL.Path {
+	case RefererPath:
+		f.sessionCalls++
+		header := http.Header{"Set-Cookie": {"PHPSESSID=sess1; Path=/"}}
+		return fakeResponse(req, f.sessionStatus, header, "<html></html>"), nil
+	case CaptchaPath:
+		f.captchaCookies = append(f.captchaCookies, req.Header.Get("Cookie"))
+		header := http.Header{"Set-Cookie": {"captcha=c1; Path=/"}}
+		return fakeResponse(req, f.captchaStatus, header, f.captchaBody), nil
+	case SorguPath:
+		return f.query(req)
+	}
+	return nil, fmt.Errorf("unexpected request: %s", req.URL)
+}
+
+func (f *fakeSite) gemini(req *http.Request) (*http.Response, error) {
+	if err := req.Body.Close(); err != nil {
+		return nil, err
+	}
+	f.geminiCalls++
+	f.geminiAPIKey = req.Header.Get("x-goog-api-key")
+	f.geminiPath = req.URL.Path
+	return fakeResponse(req, f.geminiStatus, f.geminiHeader, f.geminiBody), nil
+}
+
+func (f *fakeSite) query(req *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	if err := req.Body.Close(); err != nil {
+		return nil, err
+	}
+	form, err := url.ParseQuery(string(body))
+	if err != nil {
+		return nil, err
+	}
+	domain := form.Get("domain_name")
+	f.queries = append(f.queries, domain)
+	header := http.Header{"Content-Type": {"text/html; charset=UTF-8"}}
+	return fakeResponse(req, http.StatusOK, header, f.queryHTML(domain, len(f.queries))), nil
+}
+
+func fakeResponse(req *http.Request, status int, header http.Header, body string) *http.Response {
+	if header == nil {
+		header = http.Header{}
+	}
+	return &http.Response{
+		StatusCode:    status,
+		Header:        header,
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+		Request:       req,
+	}
+}
+
+// useFakeSite routes both HTTP clients to the fake site for one test.
+func useFakeSite(t *testing.T, f *fakeSite) {
+	t.Helper()
+	oldSecure, oldInsecure := secureClient, insecureClient
+	secureClient = &http.Client{Transport: f}
+	insecureClient = &http.Client{Transport: f}
+	t.Cleanup(func() { secureClient, insecureClient = oldSecure, oldInsecure })
+}
+
+// isolate runs the test in an empty working directory with a test API key and
+// restores the global state that run() changes.
+func isolate(t *testing.T) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	oldJSON, oldStderr, oldArgs := jsonOutputMode, logsToStderr, os.Args
+	t.Cleanup(func() {
+		jsonOutputMode, logsToStderr, os.Args = oldJSON, oldStderr, oldArgs
+	})
+	t.Setenv("GEMINI_API_KEY", "test-key")
+	t.Setenv("GEMINI_MODEL", "")
+	t.Setenv("GEMINI_MAX_TOKENS", "")
+	t.Setenv("USER_AGENT", "")
+	t.Setenv("RATE_LIMIT_DELAY", "1")
+}
+
+func testConfig() *Config {
+	return &Config{
+		GeminiAPIKey:    "test-key",
+		GeminiModel:     DefaultGeminiModel,
+		GeminiMaxTokens: DefaultMaxTokens,
+		UserAgent:       DefaultUserAgent,
+		RateLimitDelay:  1,
+	}
+}
+
+func geminiJSON(t *testing.T, text, finishReason string) string {
+	t.Helper()
+	resp := GeminiResponse{Candidates: []GeminiCandidate{{
+		Content:      GeminiContent{Parts: []GeminiPart{{Text: text}}},
+		FinishReason: finishReason,
+	}}}
+	data, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal Gemini response: %v", err)
+	}
+	return string(data)
+}
+
+// captureOutput runs fn with os.Stdout and os.Stderr redirected to pipes and
+// returns what fn wrote to each.
+func captureOutput(t *testing.T, fn func()) (string, string) {
+	t.Helper()
+	outR, outW := newPipe(t)
+	errR, errW := newPipe(t)
+	outCh, errCh := drainPipe(t, outR), drainPipe(t, errR)
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = outW, errW
+	func() {
+		defer func() { os.Stdout, os.Stderr = oldOut, oldErr }()
+		fn()
+	}()
+	closeFile(t, outW)
+	closeFile(t, errW)
+	return <-outCh, <-errCh
+}
+
+func newPipe(t *testing.T) (*os.File, *os.File) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	return r, w
+}
+
+func drainPipe(t *testing.T, r *os.File) <-chan string {
+	ch := make(chan string, 1)
+	go func() {
+		data, err := io.ReadAll(r)
+		if err != nil {
+			t.Errorf("read pipe: %v", err)
+		}
+		if err := r.Close(); err != nil {
+			t.Errorf("close pipe reader: %v", err)
+		}
+		ch <- string(data)
+	}()
+	return ch
+}
+
+func closeFile(t *testing.T, f *os.File) {
+	t.Helper()
+	if err := f.Close(); err != nil {
+		t.Fatalf("close %s: %v", f.Name(), err)
+	}
+}
+
+// runCLI runs run() with the given arguments and returns its exit code, stdout
+// and stderr.
+func runCLI(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	os.Args = append([]string{"gih-sorgu"}, args...)
+	var code int
+	stdout, stderr := captureOutput(t, func() { code = run() })
+	return code, stdout, stderr
+}
+
+// decodeJSONStream decodes stdout as a sequence of JSON objects and fails the
+// test when stdout holds anything else.
+func decodeJSONStream(t *testing.T, stdout string) []map[string]any {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(stdout))
+	var objs []map[string]any
+	for {
+		var obj map[string]any
+		err := dec.Decode(&obj)
+		if errors.Is(err, io.EOF) {
+			return objs
+		}
+		if err != nil {
+			t.Fatalf("stdout is not a stream of JSON objects: %v\n%s", err, stdout)
+		}
+		objs = append(objs, obj)
+	}
+}
+
+// assertJSONErrors checks that stdout holds exactly one JSON error object per
+// wanted error code, in order.
+func assertJSONErrors(t *testing.T, stdout string, wantCodes ...string) {
+	t.Helper()
+	objs := decodeJSONStream(t, stdout)
+	if len(objs) != len(wantCodes) {
+		t.Fatalf("got %d JSON objects, want %d:\n%s", len(objs), len(wantCodes), stdout)
+	}
+	for i, obj := range objs {
+		if obj["status"] != false || obj["errorCode"] != wantCodes[i] {
+			t.Fatalf("object %d = %v, want status false and errorCode %s", i, obj, wantCodes[i])
+		}
+	}
+}
+
+// ============================================================================
+// CLI (run) BEHAVIOR
+// ============================================================================
+
+func TestRunExitCodesWithoutQuery(t *testing.T) {
+	isolate(t)
+	tests := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"version", []string{"--version"}, ExitSuccess},
+		{"help", []string{"--help"}, ExitSuccess},
+		{"missing list file name", []string{"--liste"}, ExitInvalidArgs},
+		{"list file not found", []string{"--liste", "missing.txt"}, ExitInvalidArgs},
+		{"no valid domain", []string{"bad_domain.com"}, ExitInvalidArgs},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if code, _, _ := runCLI(t, tt.args...); code != tt.want {
+				t.Fatalf("run(%v) = %d, want %d", tt.args, code, tt.want)
+			}
+		})
+	}
+}
+
+func TestRunVersionPrintsVersion(t *testing.T) {
+	isolate(t)
+	_, stdout, _ := runCLI(t, "--version")
+	if !strings.Contains(stdout, Version) || !strings.Contains(stdout, BuildCommit) {
+		t.Fatalf("--version output %q does not name version %q and commit %q", stdout, Version, BuildCommit)
+	}
+}
+
+func TestRunJSONErrorCodes(t *testing.T) {
+	isolate(t)
+	tests := []struct {
+		name     string
+		apiKey   string
+		args     []string
+		wantExit int
+		wantCode string
+	}{
+		{"invalid domain", "test-key", []string{"--json", "bad_domain.com"}, ExitInvalidArgs, ErrorCodeInvalidArgs},
+		{"list file not found", "test-key", []string{"--json", "--liste", "missing.txt"}, ExitInvalidArgs, ErrorCodeInvalidArgs},
+		{"missing api key", "", []string{"--json", "example.com"}, ExitConfigError, ErrorCodeConfigError},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GEMINI_API_KEY", tt.apiKey)
+			code, stdout, _ := runCLI(t, tt.args...)
+			if code != tt.wantExit {
+				t.Fatalf("exit code = %d, want %d", code, tt.wantExit)
+			}
+			assertJSONErrors(t, stdout, tt.wantCode)
+		})
+	}
+}
+
+func TestRunJSONQueriesEachDomainOnce(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	useFakeSite(t, site)
+
+	code, stdout, _ := runCLI(t, "--json", "example.com", "EXAMPLE.com", "example.org")
+	if code != ExitSuccess {
+		t.Fatalf("exit code = %d, want %d", code, ExitSuccess)
+	}
+	if got := strings.Join(site.queries, ","); got != "example.com,example.org" {
+		t.Fatalf("queried %q, want each domain once", got)
+	}
+	for i, obj := range decodeJSONStream(t, stdout) {
+		if obj["status"] != true || obj["parsed"] != true || obj["engelliMi"] != false {
+			t.Fatalf("object %d = %v, want a parsed accessible result", i, obj)
+		}
+	}
+	if site.sessionCalls != 1 {
+		t.Fatalf("session requests = %d, want 1 because the session is reused", site.sessionCalls)
+	}
+	bp, err := loadBatchProgress("gih-sorgu-progress.json")
+	if err != nil {
+		t.Fatalf("load progress: %v", err)
+	}
+	if got := strings.Join(bp.Domains, ","); got != "example.com,example.org" {
+		t.Fatalf("progress domains = %q, want both domains", got)
+	}
+}
+
+func TestRunStopsRetryingOnGeminiAuthError(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	site.geminiStatus = http.StatusUnauthorized
+	site.geminiBody = geminiAuthBody
+	useFakeSite(t, site)
+
+	code, stdout, _ := runCLI(t, "--json", "example.com")
+	if code != ExitAPIError {
+		t.Fatalf("exit code = %d, want %d", code, ExitAPIError)
+	}
+	if site.geminiCalls != 1 {
+		t.Fatalf("Gemini calls = %d, want 1 because auth errors are not retried", site.geminiCalls)
+	}
+	assertJSONErrors(t, stdout, ErrorCodeAPIAuthError)
+}
+
+func TestRunStopsBatchAfterFiveGeminiFailures(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	site.geminiStatus = http.StatusUnauthorized
+	site.geminiBody = geminiAuthBody
+	useFakeSite(t, site)
+
+	args := []string{"--json"}
+	for i := 1; i <= 6; i++ {
+		args = append(args, fmt.Sprintf("d%d.example.com", i))
+	}
+	code, stdout, _ := runCLI(t, args...)
+	if code != ExitAPIError {
+		t.Fatalf("exit code = %d, want %d", code, ExitAPIError)
+	}
+	if site.geminiCalls != 5 {
+		t.Fatalf("Gemini calls = %d, want 5 before the batch stops", site.geminiCalls)
+	}
+	if site.sessionCalls != 1 {
+		t.Fatalf("session requests = %d, want 1 because a Gemini failure keeps the session", site.sessionCalls)
+	}
+	codes := make([]string, 5)
+	for i := range codes {
+		codes[i] = ErrorCodeAPIAuthError
+	}
+	assertJSONErrors(t, stdout, codes...)
+}
+
+func TestRunRetriesWithNewSessionAfterWrongCaptcha(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	site.queryHTML = func(_ string, call int) string {
+		if call == 1 {
+			return "Güvenlik kodu hatalı"
+		}
+		return accessibleHTML
+	}
+	useFakeSite(t, site)
+
+	code, stdout, _ := runCLI(t, "--json", "example.com")
+	if code != ExitSuccess {
+		t.Fatalf("exit code = %d, want %d", code, ExitSuccess)
+	}
+	if site.geminiCalls != 2 || site.sessionCalls != 2 {
+		t.Fatalf("Gemini calls = %d, sessions = %d, want 2 and 2", site.geminiCalls, site.sessionCalls)
+	}
+	if objs := decodeJSONStream(t, stdout); len(objs) != 1 || objs[0]["status"] != true {
+		t.Fatalf("stdout = %s, want one successful result", stdout)
+	}
+}
+
+func TestRunResumeSkipsCompletedDomains(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	useFakeSite(t, site)
+	done := &BatchProgress{
+		Domains: []string{"example.com"},
+		Results: []*QueryResult{{Domain: "example.com", Parsed: true, AileProfili: "erisim", CocukProfili: "erisim"}},
+	}
+	if err := saveBatchProgress("gih-sorgu-progress.json", done); err != nil {
+		t.Fatalf("save progress: %v", err)
+	}
+
+	if code, _, _ := runCLI(t, "--json", "--resume", "example.com", "example.org"); code != ExitSuccess {
+		t.Fatalf("exit code = %d, want %d", code, ExitSuccess)
+	}
+	if got := strings.Join(site.queries, ","); got != "example.org" {
+		t.Fatalf("queried %q, want only the remaining domain", got)
+	}
+	bp, err := loadBatchProgress("gih-sorgu-progress.json")
+	if err != nil {
+		t.Fatalf("load progress: %v", err)
+	}
+	if got := strings.Join(bp.Domains, ","); got != "example.com,example.org" {
+		t.Fatalf("progress domains = %q, want both domains", got)
+	}
+}
+
+func TestRunTextSummaryCountsResults(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	site.queryHTML = func(domain string, _ int) string {
+		switch domain {
+		case "example.com":
+			return blockedHTML
+		case "example.org":
+			return accessibleHTML
+		}
+		return unknownHTML
+	}
+	useFakeSite(t, site)
+
+	code, stdout, _ := runCLI(t, "example.com", "example.org", "example.net")
+	if code != ExitSuccess {
+		t.Fatalf("exit code = %d, want %d", code, ExitSuccess)
+	}
+	for _, want := range []string{"Engelli: 1", "Erişilebilir: 1", "Bilinmiyor: 1"} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("summary does not contain %q:\n%s", want, stdout)
+		}
+	}
+}
+
+// ============================================================================
+// SESSION, CAPTCHA AND GEMINI
+// ============================================================================
+
+func TestGetCaptchaSession(t *testing.T) {
+	isolate(t)
+	tests := []struct {
+		name         string
+		session      *SessionCache
+		wantSessions int
+	}{
+		{"new session when none", nil, 1},
+		{"fresh session reused", &SessionCache{Cookies: map[string]*http.Cookie{"PHPSESSID": {Name: "PHPSESSID", Value: "old"}}, LastUpdate: time.Now()}, 0},
+		{"stale session renewed", &SessionCache{Cookies: map[string]*http.Cookie{"PHPSESSID": {Name: "PHPSESSID", Value: "old"}}, LastUpdate: time.Now().Add(-SessionTTL - time.Minute)}, 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			site := newFakeSite()
+			useFakeSite(t, site)
+			res, err := getCaptcha(testConfig(), tt.session)
+			if err != nil {
+				t.Fatalf("getCaptcha returned error: %v", err)
+			}
+			if site.sessionCalls != tt.wantSessions {
+				t.Fatalf("session requests = %d, want %d", site.sessionCalls, tt.wantSessions)
+			}
+			if res.Cookies["PHPSESSID"] == nil || res.Cookies["captcha"] == nil || string(res.ImageBuffer) != site.captchaBody {
+				t.Fatalf("result = %+v, want session and CAPTCHA cookies and the image bytes", res)
+			}
+		})
+	}
+}
+
+func TestGetCaptchaSendsSessionCookie(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	useFakeSite(t, site)
+	session := &SessionCache{Cookies: map[string]*http.Cookie{"PHPSESSID": {Name: "PHPSESSID", Value: "old"}}, LastUpdate: time.Now()}
+	if _, err := getCaptcha(testConfig(), session); err != nil {
+		t.Fatalf("getCaptcha returned error: %v", err)
+	}
+	if len(site.captchaCookies) != 1 || site.captchaCookies[0] != "PHPSESSID=old" {
+		t.Fatalf("CAPTCHA Cookie headers = %q, want [PHPSESSID=old]", site.captchaCookies)
+	}
+}
+
+func TestGetCaptchaRejectsBadResponses(t *testing.T) {
+	isolate(t)
+	tests := []struct {
+		name  string
+		setup func(f *fakeSite)
+	}{
+		{"session http error", func(f *fakeSite) { f.sessionStatus = http.StatusInternalServerError }},
+		{"captcha http error", func(f *fakeSite) { f.captchaStatus = http.StatusServiceUnavailable }},
+		{"waf block page", func(f *fakeSite) { f.captchaBody = "<html>Request Rejected</html>" }},
+		{"not a jpeg", func(f *fakeSite) { f.captchaBody = "GIF89a" }},
+		{"empty body", func(f *fakeSite) { f.captchaBody = "" }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			site := newFakeSite()
+			tt.setup(site)
+			useFakeSite(t, site)
+			_, err := getCaptcha(testConfig(), nil)
+			if err == nil {
+				t.Fatalf("getCaptcha returned nil error, want a failure")
+			}
+			if got := classifyError(err); got != ErrorCodeNetworkError {
+				t.Fatalf("classifyError(%q) = %s, want %s", err, got, ErrorCodeNetworkError)
+			}
+		})
+	}
+}
+
+func TestSolveCaptchaWithGeminiCleansCode(t *testing.T) {
+	isolate(t)
+	tests := []struct{ text, want string }{
+		{" ab-C1 2x\n", "abC12x"},
+		{"abcd", "abcd"},
+		{"abcdefgh", "abcdefgh"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			site := newFakeSite()
+			site.geminiBody = geminiJSON(t, tt.text, "STOP")
+			useFakeSite(t, site)
+			got, err := solveCaptchaWithGemini([]byte{0xFF, 0xD8}, testConfig())
+			if err != nil || got != tt.want {
+				t.Fatalf("solveCaptchaWithGemini = %q, %v; want %q", got, err, tt.want)
+			}
+			if site.geminiAPIKey != "test-key" || !strings.Contains(site.geminiPath, DefaultGeminiModel) {
+				t.Fatalf("request key %q path %q, want the configured key and model", site.geminiAPIKey, site.geminiPath)
+			}
+		})
+	}
+}
+
+func TestSolveCaptchaWithGeminiErrors(t *testing.T) {
+	isolate(t)
+	longBody := strings.Repeat("x", 300)
+	tests := []struct {
+		name   string
+		status int
+		header http.Header
+		body   func(t *testing.T) string
+		check  func(t *testing.T, err error)
+	}{
+		{"quota with retry-after", 429, http.Header{"Retry-After": {"7"}}, fixedBody(`{}`), wantRetryAfter(7 * time.Second)},
+		{"quota without retry-after", 429, nil, fixedBody(`{}`), wantRetryAfter(0)},
+		{"unauthorized", 401, nil, fixedBody(geminiAuthBody), wantPermanent},
+		{"forbidden", 403, nil, fixedBody(`{}`), wantPermanent},
+		{"server error with json message", 500, nil, fixedBody(`{"error":{"message":"backend down","status":"INTERNAL"}}`), wantErrorText("backend down", "INTERNAL")},
+		{"server error with long text", 500, nil, fixedBody(longBody), wantPreview(longBody)},
+		{"safety block", 200, nil, fixedBody(`{"promptFeedback":{"blockReason":"SAFETY"}}`), wantErrorText("SAFETY")},
+		{"no candidates", 200, nil, fixedBody(`{"candidates":[]}`), nil},
+		{"truncated answer", 200, nil, geminiBody("ABCD12", "MAX_TOKENS"), wantErrorText("MAX_TOKENS")},
+		{"empty text", 200, nil, geminiBody("", "STOP"), nil},
+		{"code too short", 200, nil, geminiBody("ab1", "STOP"), nil},
+		{"code too long", 200, nil, geminiBody("abcdefghi", "STOP"), nil},
+		{"invalid json", 200, nil, fixedBody("not json"), nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			site := newFakeSite()
+			site.geminiStatus, site.geminiHeader, site.geminiBody = tt.status, tt.header, tt.body(t)
+			useFakeSite(t, site)
+			code, err := solveCaptchaWithGemini([]byte{0xFF, 0xD8}, testConfig())
+			if err == nil {
+				t.Fatalf("solveCaptchaWithGemini = %q, nil; want an error", code)
+			}
+			if tt.check != nil {
+				tt.check(t, err)
+			}
+		})
+	}
+}
+
+func fixedBody(body string) func(t *testing.T) string {
+	return func(*testing.T) string { return body }
+}
+
+func geminiBody(text, finishReason string) func(t *testing.T) string {
+	return func(t *testing.T) string { return geminiJSON(t, text, finishReason) }
+}
+
+func wantRetryAfter(want time.Duration) func(t *testing.T, err error) {
+	return func(t *testing.T, err error) {
+		t.Helper()
+		var got time.Duration
+		if rae, ok := errors.AsType[*RetryAfterError](err); ok {
+			got = rae.RetryAfter
+		}
+		if got != want || isPermanentError(err) {
+			t.Fatalf("retry delay = %v, permanent = %v; want %v and not permanent (err %q)", got, isPermanentError(err), want, err)
+		}
+	}
+}
+
+func wantPermanent(t *testing.T, err error) {
+	t.Helper()
+	if !isPermanentError(err) || classifyError(err) != ErrorCodeAPIAuthError {
+		t.Fatalf("error %q is not a permanent auth error", err)
+	}
+}
+
+func wantErrorText(parts ...string) func(t *testing.T, err error) {
+	return func(t *testing.T, err error) {
+		t.Helper()
+		for _, part := range parts {
+			if !strings.Contains(err.Error(), part) {
+				t.Fatalf("error %q does not contain %q", err, part)
+			}
+		}
+	}
+}
+
+func wantPreview(body string) func(t *testing.T, err error) {
+	return func(t *testing.T, err error) {
+		t.Helper()
+		if !strings.Contains(err.Error(), body[:200]+"...") || strings.Contains(err.Error(), body[:201]) {
+			t.Fatalf("error %q does not cut the body to 200 characters", err)
+		}
+	}
+}
+
+// ============================================================================
+// TUI BEHAVIOR
+// ============================================================================
+
+// newTestModel builds a TUI model with the given history without reading
+// history.json.
+func newTestModel(domains ...string) TUIModel {
+	ti := textinput.New()
+	ti.Focus()
+	m := TUIModel{textInput: ti, state: stateInput, config: testConfig(), tabIndex: -1, height: 24}
+	for _, d := range domains {
+		m.history = append(m.history, HistoryItem{Domain: d, Timestamp: time.Now()})
+	}
+	return m
+}
+
+// press sends each message to the model in order and returns the final model
+// and the last command.
+func press(t *testing.T, m TUIModel, msgs ...tea.Msg) (TUIModel, tea.Cmd) {
+	t.Helper()
+	var cmd tea.Cmd
+	for _, msg := range msgs {
+		var next tea.Model
+		next, cmd = m.Update(msg)
+		tm, ok := next.(TUIModel)
+		if !ok {
+			t.Fatalf("Update returned %T, want TUIModel", next)
+		}
+		m = tm
+	}
+	return m, cmd
+}
+
+func keyMsg(k tea.KeyType) tea.KeyMsg { return tea.KeyMsg{Type: k} }
+
+func runeMsg(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
+
+func TestTUIEscAndCtrlC(t *testing.T) {
+	tests := []struct {
+		name     string
+		state    TUIState
+		key      tea.KeyType
+		wantQuit bool
+	}{
+		{"esc on input quits", stateInput, tea.KeyEsc, true},
+		{"ctrl+c on input quits", stateInput, tea.KeyCtrlC, true},
+		{"ctrl+c while querying quits", stateQuerying, tea.KeyCtrlC, true},
+		{"esc while querying cancels", stateQuerying, tea.KeyEsc, false},
+		{"esc on result returns", stateResult, tea.KeyEsc, false},
+		{"esc on error returns", stateError, tea.KeyEsc, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newTestModel()
+			m.state, m.currentQuery = tt.state, "example.com"
+			m.textInput.SetValue("example.com")
+			got, cmd := press(t, m, keyMsg(tt.key))
+			if got.quitting != tt.wantQuit || cmd == nil {
+				t.Fatalf("quitting = %v, cmd nil = %v; want quitting %v and a command", got.quitting, cmd == nil, tt.wantQuit)
+			}
+			if !tt.wantQuit && (got.state != stateInput || got.currentQuery != "" || got.textInput.Value() != "") {
+				t.Fatalf("state %v query %q input %q, want a cleared input screen", got.state, got.currentQuery, got.textInput.Value())
+			}
+		})
+	}
+}
+
+func TestTUIEnter(t *testing.T) {
+	tests := []struct {
+		name      string
+		state     TUIState
+		input     string
+		wantState TUIState
+		wantQuery string
+		wantCmd   bool
+	}{
+		{"invalid domain shows error", stateInput, "bad_domain", stateError, "", false},
+		{"valid domain starts query", stateInput, " example.com ", stateQuerying, "example.com", true},
+		{"empty input stays", stateInput, "", stateInput, "", false},
+		{"result returns to input", stateResult, "", stateInput, "", true},
+		{"error returns to input", stateError, "", stateInput, "", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newTestModel()
+			m.state = tt.state
+			m.textInput.SetValue(tt.input)
+			got, cmd := press(t, m, keyMsg(tea.KeyEnter))
+			if got.state != tt.wantState || got.currentQuery != tt.wantQuery || (cmd != nil) != tt.wantCmd {
+				t.Fatalf("state %v query %q cmd %v, want %v %q %v", got.state, got.currentQuery, cmd != nil, tt.wantState, tt.wantQuery, tt.wantCmd)
+			}
+			if tt.wantState == stateError && got.errorMsg == "" {
+				t.Fatalf("errorMsg is empty, want the validation error")
+			}
+		})
+	}
+}
+
+func TestTUITabCyclesHistoryNewestFirst(t *testing.T) {
+	m := newTestModel("a.example.com", "b.example.com", "c.example.com")
+	for i, want := range []string{"c.example.com", "b.example.com", "a.example.com", "c.example.com"} {
+		m, _ = press(t, m, keyMsg(tea.KeyTab))
+		if got := m.textInput.Value(); got != want {
+			t.Fatalf("tab %d selected %q, want %q", i+1, got, want)
+		}
+	}
+	m, _ = press(t, m, runeMsg("x"), keyMsg(tea.KeyTab))
+	if got := m.textInput.Value(); got != "c.example.com" {
+		t.Fatalf("tab after another key selected %q, want the newest item again", got)
+	}
+}
+
+func TestTUIScrollHistory(t *testing.T) {
+	var domains []string
+	for i := range 30 {
+		domains = append(domains, fmt.Sprintf("d%02d.example.com", i))
+	}
+	m := newTestModel(domains...)
+	maxOffset := len(domains) - m.getVisibleHistoryCount()
+	for range maxOffset + 5 {
+		m, _ = press(t, m, keyMsg(tea.KeyUp))
+	}
+	if m.historyOffset != maxOffset {
+		t.Fatalf("offset after scrolling up = %d, want %d", m.historyOffset, maxOffset)
+	}
+	for range maxOffset + 5 {
+		m, _ = press(t, m, keyMsg(tea.KeyDown))
+	}
+	if m.historyOffset != 0 {
+		t.Fatalf("offset after scrolling down = %d, want 0", m.historyOffset)
+	}
+	m, _ = press(t, m, runeMsg("k"))
+	if m.textInput.Value() != "k" {
+		t.Fatalf("input = %q, want the typed letter k", m.textInput.Value())
+	}
+}
+
+func TestTUIQueryMsgIgnoredAfterCancel(t *testing.T) {
+	t.Chdir(t.TempDir())
+	got, _ := press(t, newTestModel(), QueryMsg{Result: &QueryResult{Domain: "example.com", Parsed: true}})
+	if got.state != stateInput || got.result != nil || len(got.history) != 0 {
+		t.Fatalf("state %v result %v history %d, want the message ignored", got.state, got.result, len(got.history))
+	}
+	if items := loadHistory(); len(items) != 0 {
+		t.Fatalf("history.json items = %+v, want no file written", items)
+	}
+}
+
+func TestTUIQueryMsgRecordsError(t *testing.T) {
+	t.Chdir(t.TempDir())
+	m := newTestModel()
+	m.state, m.currentQuery = stateQuerying, "example.com"
+	got, _ := press(t, m, QueryMsg{Error: errors.New("boom")})
+	if got.state != stateError || got.errorMsg != "boom" || len(got.history) != 1 || got.history[0].Error != "boom" {
+		t.Fatalf("state %v error %q history %+v, want an error screen and history entry", got.state, got.errorMsg, got.history)
+	}
+	assertHistoryFile(t, "example.com")
+}
+
+func TestTUIQueryMsgRecordsResult(t *testing.T) {
+	t.Chdir(t.TempDir())
+	result := &QueryResult{Domain: "example.com", Parsed: true}
+	m := newTestModel()
+	m.state, m.currentQuery = stateQuerying, "example.com"
+	got, _ := press(t, m, QueryMsg{Result: result, Duration: time.Second})
+	if got.state != stateResult || got.result != result || len(got.history) != 1 || got.history[0].Result != result {
+		t.Fatalf("state %v result %v history %+v, want a result screen and history entry", got.state, got.result, got.history)
+	}
+	assertHistoryFile(t, "example.com")
+}
+
+func assertHistoryFile(t *testing.T, wantDomain string) {
+	t.Helper()
+	items := loadHistory()
+	if len(items) == 0 || items[len(items)-1].Domain != wantDomain {
+		t.Fatalf("history.json items = %+v, want the last one for %s", items, wantDomain)
+	}
+}
+
+func TestTUIViewShowsHistoryWindow(t *testing.T) {
+	var domains []string
+	for i := range 20 {
+		domains = append(domains, fmt.Sprintf("d%02d.example.com", i))
+	}
+	tests := []struct {
+		offset        int
+		first, last   int
+		before, after int
+	}{
+		{offset: 0, first: 6, last: 19, before: 5, after: -1},
+		{offset: 6, first: 0, last: 13, before: -1, after: 14},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("offset %d", tt.offset), func(t *testing.T) {
+			m := newTestModel(domains...)
+			m.historyOffset = tt.offset
+			view := m.View()
+			for _, i := range []int{tt.first, tt.last} {
+				if !strings.Contains(view, domains[i]) {
+					t.Fatalf("view does not show %s:\n%s", domains[i], view)
+				}
+			}
+			for _, i := range []int{tt.before, tt.after} {
+				if i >= 0 && strings.Contains(view, domains[i]) {
+					t.Fatalf("view shows %s outside the window:\n%s", domains[i], view)
+				}
+			}
+		})
+	}
+}
+
+func TestTUIViewPerState(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(m *TUIModel)
+		want  string
+	}{
+		{"querying", func(m *TUIModel) { m.state, m.currentQuery = stateQuerying, "query.example.com" }, "query.example.com"},
+		{"error", func(m *TUIModel) { m.state, m.errorMsg = stateError, "boom-123" }, "boom-123"},
+		{"result", func(m *TUIModel) {
+			m.state, m.result = stateResult, &QueryResult{Domain: "result.example.com", Parsed: true}
+		}, "result.example.com"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newTestModel()
+			tt.setup(&m)
+			if view := m.View(); !strings.Contains(view, tt.want) {
+				t.Fatalf("view does not contain %q:\n%s", tt.want, view)
+			}
+		})
+	}
+}
+
+func TestTUIQueryDomain(t *testing.T) {
+	isolate(t)
+
+	t.Run("success", func(t *testing.T) {
+		site := newFakeSite()
+		useFakeSite(t, site)
+		msg, ok := newTestModel().queryDomain("example.com")().(QueryMsg)
+		if !ok || msg.Error != nil || msg.Result == nil || msg.Result.Domain != "example.com" {
+			t.Fatalf("queryDomain message = %+v, want a result for example.com", msg)
+		}
+	})
+
+	t.Run("auth error is not retried", func(t *testing.T) {
+		site := newFakeSite()
+		site.geminiStatus, site.geminiBody = http.StatusUnauthorized, geminiAuthBody
+		useFakeSite(t, site)
+		msg, ok := newTestModel().queryDomain("example.com")().(QueryMsg)
+		if !ok || msg.Error == nil || site.geminiCalls != 1 {
+			t.Fatalf("message %+v after %d Gemini calls, want an error after 1 call", msg, site.geminiCalls)
+		}
+	})
 }
