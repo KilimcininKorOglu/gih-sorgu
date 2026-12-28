@@ -1996,6 +1996,25 @@ func assertHistoryFile(t *testing.T, wantDomain string) {
 	}
 }
 
+func TestTUIIgnoresOldAnswerForSameDomain(t *testing.T) {
+	isolate(t)
+	useFakeSite(t, newFakeSite())
+	m := newTestModel()
+	m.textInput.SetValue("example.com")
+	m, cmd := press(t, m, keyMsg(tea.KeyEnter))
+	oldAnswer := cmd()
+
+	m, _ = press(t, m, keyMsg(tea.KeyEsc))
+	m.textInput.SetValue("example.com")
+	m, cmd = press(t, m, keyMsg(tea.KeyEnter), oldAnswer)
+	if m.state != stateQuerying || m.result != nil || len(m.history) != 0 {
+		t.Fatalf("state %v result %v history %+v, want the old answer ignored", m.state, m.result, m.history)
+	}
+	if cmd != nil {
+		t.Fatal("the old answer started a command")
+	}
+}
+
 // The TUI owns the terminal, so a log line on stdout or stderr damages its
 // screen.
 func TestRunTUIWritesNothingBesideTheScreen(t *testing.T) {

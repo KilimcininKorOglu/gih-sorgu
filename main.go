@@ -637,6 +637,7 @@ type TUIModel struct {
 	state         TUIState
 	config        *Config
 	currentQuery  string
+	queryID       int                // number of the last started query
 	cancelQuery   context.CancelFunc // stops the running query; nil before the first one
 	result        *QueryResult
 	duration      time.Duration
@@ -652,6 +653,7 @@ type TUIModel struct {
 // QueryMsg is sent when a query completes. Domain names the query it answers,
 // so a result that arrives after the query was cancelled can be dropped.
 type QueryMsg struct {
+	ID       int // queryID of the query that this message answers
 	Domain   string
 	Result   *QueryResult
 	Duration time.Duration
@@ -822,6 +824,7 @@ func (m TUIModel) startQuery(domain string) (TUIModel, tea.Cmd) {
 	m.stopQuery()
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancelQuery = cancel
+	m.queryID++
 	return m, m.queryDomain(ctx, domain)
 }
 
@@ -838,8 +841,9 @@ func (m TUIModel) selectNextHistory() TUIModel {
 
 // handleQueryMsg shows a finished query and records it in the history.
 func (m TUIModel) handleQueryMsg(msg QueryMsg) TUIModel {
-	// Ignore results from a cancelled query, also when a new query started
-	if m.currentQuery == "" || msg.Domain != m.currentQuery {
+	// Ignore results from a cancelled query, also when a new query for the
+	// same domain started
+	if m.currentQuery == "" || msg.ID != m.queryID || msg.Domain != m.currentQuery {
 		return m
 	}
 
@@ -872,10 +876,11 @@ func (m TUIModel) queryDomain(ctx context.Context, domain string) tea.Cmd {
 			return m.attemptQuery(ctx, domain, retry)
 		})
 		if err != nil {
-			return QueryMsg{Domain: domain, Error: err}
+			return QueryMsg{ID: m.queryID, Domain: domain, Error: err}
 		}
 		result := parseHTML(html, domain)
 		return QueryMsg{
+			ID:       m.queryID,
 			Domain:   domain,
 			Result:   result,
 			Duration: time.Since(startTime),
