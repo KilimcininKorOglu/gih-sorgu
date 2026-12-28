@@ -948,14 +948,14 @@ func (m TUIModel) View() string {
 		s.WriteString(m.renderResult())
 		s.WriteString("\n")
 		s.WriteString(m.renderNotice())
-		s.WriteString(" enter: yeni sorgu • esc: çıkış")
+		s.WriteString(" enter/esc: yeni sorgu • ctrl+c: çıkış")
 
 	case stateError:
 		s.WriteString(" ")
 		s.WriteString(errorMsgStyle.Render(fmt.Sprintf("❌ Hata: %s", m.errorMsg)))
 		s.WriteString("\n\n")
 		s.WriteString(m.renderNotice())
-		s.WriteString(" enter: yeni sorgu • esc: çıkış")
+		s.WriteString(" enter/esc: yeni sorgu • ctrl+c: çıkış")
 	}
 
 	s.WriteString("\n")
