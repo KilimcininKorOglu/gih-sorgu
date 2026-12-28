@@ -1168,6 +1168,44 @@ func TestRunResumeIgnoresUnreadableResultsOfOldProgressFile(t *testing.T) {
 	}
 }
 
+func TestRunSingleQueryKeepsProgressOfBatch(t *testing.T) {
+	isolate(t)
+	useFakeSite(t, newFakeSite())
+	runCLI(t, "--json", "example.com", "example.org")
+	before, err := os.ReadFile("gih-sorgu-progress.json")
+	if err != nil {
+		t.Fatalf("read progress: %v", err)
+	}
+
+	if code, _, _ := runCLI(t, "--json", "example.net"); code != ExitSuccess {
+		t.Fatalf("exit code = %d, want %d", code, ExitSuccess)
+	}
+	after, err := os.ReadFile("gih-sorgu-progress.json")
+	if err != nil {
+		t.Fatalf("read progress: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("progress = %s, want the progress of the batch: %s", after, before)
+	}
+}
+
+func TestRunResumeWarnsAboutCorruptProgress(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	useFakeSite(t, site)
+	if err := os.WriteFile("gih-sorgu-progress.json", []byte("{broken"), 0600); err != nil {
+		t.Fatalf("write progress: %v", err)
+	}
+
+	code, _, stderr := runCLI(t, "--json", "--resume", "example.com", "example.org")
+	if code != ExitSuccess || len(site.queries) != 2 {
+		t.Errorf("exit code = %d, queries = %v; want a full run", code, site.queries)
+	}
+	if !strings.Contains(stderr, "gih-sorgu-progress.json") {
+		t.Errorf("stderr = %q, want a warning that names the corrupt file", stderr)
+	}
+}
+
 func TestBatchStopsBeforeNextDomainWhenCancelled(t *testing.T) {
 	isolate(t)
 	useFakeSite(t, newFakeSite())

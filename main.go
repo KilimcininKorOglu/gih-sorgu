@@ -2262,15 +2262,14 @@ func runQueries(args *CLIArgs) int {
 		return ExitInvalidArgs
 	}
 
-	// Load checkpoint for resume
-	progressFile := progressFileName(args.ListFile)
-	progress := &BatchProgress{
-		Domains: make([]string, 0, len(validDomains)),
-		Results: make([]*QueryResult, 0, len(validDomains)),
-	}
-	if args.Resume {
-		if loaded, err := loadBatchProgress(progressFile); err == nil {
-			progress = completedOnly(loaded)
+	// A single query keeps no checkpoint, so it cannot replace the one of an
+	// interrupted batch
+	progressFile := ""
+	progress := &BatchProgress{}
+	if len(validDomains) > 1 {
+		progressFile = progressFileName(args.ListFile)
+		if args.Resume {
+			progress = resumeProgress(progressFile)
 			validDomains = remainingDomains(validDomains, progress)
 		}
 	}
@@ -2354,6 +2353,19 @@ func filterDomains(domains []string) []string {
 	return validDomains
 }
 
+// resumeProgress returns the completed part of the checkpoint file. It warns
+// about a file it cannot read and starts with an empty progress.
+func resumeProgress(progressFile string) *BatchProgress {
+	loaded, err := loadBatchProgress(progressFile)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "⚠️ %s okunamadı, baştan başlanıyor: %s\n", progressFile, err)
+		}
+		return &BatchProgress{}
+	}
+	return completedOnly(loaded)
+}
+
 // completedOnly returns progress without unreadable results, which version 1.1.3
 // and older stored as completed.
 func completedOnly(progress *BatchProgress) *BatchProgress {
@@ -2411,7 +2423,7 @@ const maxConsecutiveGeminiFailures = 5
 // batchRunner queries domains one after another and keeps the state they share.
 type batchRunner struct {
 	cfg            *Config
-	progressFile   string
+	progressFile   string // empty for a single query
 	progress       *BatchProgress
 	session        *SessionCache // nil makes the next attempt open a new session
 	results        []*QueryResult
@@ -2518,8 +2530,11 @@ func (b *batchRunner) recordResult(result *QueryResult, queryDuration time.Durat
 	}
 }
 
-// saveCompleted adds a result to the progress file.
+// saveCompleted adds a result to the progress file of a batch.
 func (b *batchRunner) saveCompleted(result *QueryResult) {
+	if b.progressFile == "" {
+		return
+	}
 	b.progress.add(result)
 	if err := saveBatchProgress(b.progressFile, b.progress); err != nil {
 		log("⚠️ İlerleme kaydedilemedi: %s\n", err)
