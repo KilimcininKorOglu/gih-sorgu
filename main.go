@@ -2784,7 +2784,7 @@ func runTUIMode() int {
 // runQueries runs the headless mode for the given domains and returns the exit
 // code.
 func runQueries(args *CLIArgs) int {
-	validDomains, ok := collectDomains(args)
+	validDomains, invalid, ok := collectDomains(args)
 	if !ok {
 		return ExitInvalidArgs
 	}
@@ -2823,42 +2823,58 @@ func runQueries(args *CLIArgs) int {
 	if !runner.runAll(ctx, validDomains) {
 		return ExitInterrupted
 	}
-	if !jsonOutputMode && len(validDomains) > 1 {
-		printSummary(runner.results, runner.failed, len(validDomains))
-	}
-	return runner.exitCode
+	return runner.finish(len(validDomains), invalid)
 }
 
-// collectDomains returns the valid domains of the arguments and the list file.
-// It reports an unreadable list or an empty result itself and returns false.
-func collectDomains(args *CLIArgs) ([]string, bool) {
+// finish prints the summary of a batch with total domains and returns the exit
+// code. The invalid domains count only when nothing else went wrong.
+func (b *batchRunner) finish(total, invalid int) int {
+	if !jsonOutputMode && total > 1 {
+		b.printSummary(total, invalid)
+	}
+	if b.exitCode == ExitSuccess && invalid > 0 {
+		return ExitInvalidArgs
+	}
+	return b.exitCode
+}
+
+// collectDomains returns the valid domains of the arguments and the list file,
+// and the number of invalid ones. It reports an unreadable list or an empty
+// result itself and returns false.
+func collectDomains(args *CLIArgs) (valid []string, invalid int, ok bool) {
 	// Load domains from file if specified
 	if args.ListFile != "" {
 		fileDomains, err := loadDomainsFromFile(args.ListFile)
 		if err != nil {
 			printArgError(err.Error())
-			return nil, false
+			return nil, 0, false
 		}
 		args.Domains = append(args.Domains, fileDomains...)
 	}
 
-	validDomains := filterDomains(args.Domains)
-	if len(validDomains) == 0 {
-		printArgError("Geçerli domain bulunamadı")
-		return nil, false
+	valid, invalid = filterDomains(args.Domains)
+	if len(valid) > 0 {
+		return valid, invalid, true
 	}
-	return validDomains, true
+	// In JSON mode each invalid domain already has its own error object
+	if !jsonOutputMode || invalid == 0 {
+		printArgError("Geçerli domain bulunamadı")
+	}
+	return nil, invalid, false
 }
 
-// filterDomains drops invalid domains with a warning and skips duplicates
-// (case-insensitive).
-func filterDomains(domains []string) []string {
-	var validDomains []string
+// filterDomains skips duplicates (case-insensitive) and reports and counts the
+// invalid domains.
+func filterDomains(domains []string) (validDomains []string, invalid int) {
 	seenDomains := make(map[string]bool, len(domains))
 	for _, input := range domains {
 		d, err := normalizeDomain(input)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "⚠️ Geçersiz domain atlandı (%s): %s\n", input, err)
+			if jsonOutputMode {
+				outputJSONError(JSONErrorOutput{Domain: &input, Error: err.Error(), ErrorCode: ErrorCodeInvalidArgs})
+			}
+			invalid++
 			continue
 		}
 		key := strings.ToLower(d)
@@ -2868,7 +2884,7 @@ func filterDomains(domains []string) []string {
 		seenDomains[key] = true
 		validDomains = append(validDomains, d)
 	}
-	return validDomains
+	return validDomains, invalid
 }
 
 // resumeProgress returns the completed part of the checkpoint file. It warns
@@ -3156,16 +3172,16 @@ func (b *batchRunner) recordFailure(domain string, err error, queryDuration time
 	return false
 }
 
-// printSummary prints the result counts of a batch with total domains. The
-// domains that are neither in results nor failed were not queried.
-func printSummary(results []*QueryResult, failed, total int) {
+// printSummary prints the result counts of a batch with total valid domains. The
+// ones without a result or a failure were not queried.
+func (b *batchRunner) printSummary(total, invalid int) {
 	fmt.Println("\n📊 ÖZET")
 	fmt.Println(strings.Repeat("═", 60))
 
 	blocked := 0
 	accessible := 0
 	unknown := 0
-	for _, r := range results {
+	for _, r := range b.results {
 		if !r.Parsed {
 			unknown++
 		} else if r.EngelliMi {
@@ -3180,11 +3196,14 @@ func printSummary(results []*QueryResult, failed, total int) {
 	if unknown > 0 {
 		fmt.Printf("   ⚠️  Bilinmiyor: %d\n", unknown)
 	}
-	if failed > 0 {
-		fmt.Printf("   ❓ Hatalı: %d\n", failed)
+	if b.failed > 0 {
+		fmt.Printf("   ❓ Hatalı: %d\n", b.failed)
 	}
-	if open := total - len(results) - failed; open > 0 {
+	if open := total - len(b.results) - b.failed; open > 0 {
 		fmt.Printf("   ⏸️  Sorgulanmadı: %d\n", open)
+	}
+	if invalid > 0 {
+		fmt.Printf("   ⚠️  Geçersiz: %d\n", invalid)
 	}
 	fmt.Println(strings.Repeat("═", 60))
 }

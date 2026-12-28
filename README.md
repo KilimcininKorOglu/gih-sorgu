@@ -230,7 +230,7 @@ Hata durumunda makine tarafından okunabilir bir hata nesnesi döner:
 }
 ```
 
-`domain`, `queryDuration` ve `queryDurationFormatted` yalnız bir domain'in sorgusuna ait hatalarda bulunur.
+`queryDuration` ve `queryDurationFormatted` yalnız bir domain'in sorgusuna ait hatalarda bulunur. `domain`, bunlara ek olarak geçersiz olduğu için sorgulanmayan domainlerin hatalarında da bulunur.
 
 | errorCode             | Anlam                                                    |
 |-----------------------|----------------------------------------------------------|
@@ -262,7 +262,7 @@ Dosya UTF-8 olarak kaydedilmelidir. Başka bir kodlamayla yazılmış ASCII dı�
 |-----|--------------------------------------------------------------------------|
 | 0   | Başarılı                                                                 |
 | 1   | Genel hata, reddedilen CAPTCHA kodu veya okunamayan yanıt (`BİLİNMİYOR`) |
-| 2   | Geçersiz argüman                                                         |
+| 2   | Geçersiz argüman veya atlanan geçersiz domain (başka hata yoksa)         |
 | 3   | Config hatası (API key eksik veya proxy adresi geçersiz)                 |
 | 4   | Ağ hatası                                                                |
 | 5   | API hatası                                                               |

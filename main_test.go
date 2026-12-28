@@ -1671,6 +1671,53 @@ func TestRunStopsBatchAfterFiveGeminiFailures(t *testing.T) {
 	assertJSONErrors(t, stdout, append(codes, "BATCH_STOPPED")...)
 }
 
+func TestSkippedInvalidDomainsAreReported(t *testing.T) {
+	tests := []struct {
+		name         string
+		domains      []string
+		geminiStatus int
+		wantCode     int
+		wantInvalid  []string
+		wantObjects  int
+	}{
+		{"valid and invalid", []string{"example.com", "bad_name.example.com", "-x.example.com"}, 200, ExitInvalidArgs, []string{"bad_name.example.com", "-x.example.com"}, 3},
+		{"only invalid", []string{"bad_name.example.com"}, 200, ExitInvalidArgs, []string{"bad_name.example.com"}, 1},
+		{"invalid and failed", []string{"bad_name.example.com", "example.com"}, 403, ExitAPIError, []string{"bad_name.example.com"}, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			site.geminiStatus = tt.geminiStatus
+			useFakeSite(t, site)
+			if err := os.WriteFile("sites.txt", []byte(strings.Join(tt.domains, "\n")), 0600); err != nil {
+				t.Fatal(err)
+			}
+			code, stdout, _ := runCLI(t, "--json", "--liste", "sites.txt")
+			objects := decodeJSONStream(t, stdout)
+			if code != tt.wantCode || len(objects) != tt.wantObjects {
+				t.Errorf("exit code = %d with %d objects, want %d with %d:\n%s", code, len(objects), tt.wantCode, tt.wantObjects, stdout)
+			}
+			var invalid []string
+			for _, object := range objects {
+				if object["errorCode"] == ErrorCodeInvalidArgs {
+					invalid = append(invalid, fmt.Sprint(object["domain"]))
+				}
+			}
+			if !slices.Equal(invalid, tt.wantInvalid) {
+				t.Errorf("reported invalid domains = %v, want %v", invalid, tt.wantInvalid)
+			}
+		})
+	}
+
+	isolate(t)
+	useFakeSite(t, newFakeSite())
+	code, stdout, _ := runCLI(t, "example.com", "example.org", "bad_name.example.com")
+	if code != ExitInvalidArgs || !strings.Contains(stdout, "Geçersiz: 1\n") {
+		t.Errorf("exit code = %d, want %d and a summary with the invalid domain:\n%s", code, ExitInvalidArgs, stdout)
+	}
+}
+
 func TestStoppedBatchReportsDomainsItDidNotQuery(t *testing.T) {
 	isolate(t)
 	site := newFakeSite()
