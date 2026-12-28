@@ -138,7 +138,11 @@ Her başarılı sorgudan sonra ilerleme bir checkpoint dosyasına yazılır:
 - `--liste sites.txt` için `sites.txt.progress.json`
 - Argümanla verilen domainler için `gih-sorgu-progress.json`
 
-Sorgu `Ctrl+C` veya `SIGTERM` ile kesilirse sürmekte olan sorgu bitince temiz kapanır. `--resume` eklendiğinde daha önce tamamlanan domainler atlanır ve kalanlardan devam edilir. Checkpoint dosyası otomatik silinmez; yeni bir tam çalıştırma için elle silin.
+`Ctrl+C` veya `SIGTERM` sürmekte olan sorguyu hemen keser ve program 130 koduyla kapanır. Kesilen domain hata sayılmaz ve checkpoint dosyasına yazılmaz.
+
+`--resume` eklendiğinde daha önce tamamlanan domainler atlanır ve kalanlardan devam edilir. Yanıtı okunamayan (`BİLİNMİYOR`) domainler tamamlanmış sayılmaz, bu yüzden yeniden sorgulanır. Checkpoint dosyası bozuksa program uyarır ve baştan başlar.
+
+Tek domain sorgusu checkpoint dosyası yazmaz. Checkpoint dosyası otomatik silinmez. `--resume` olmadan başlatılan yeni bir toplu sorgu dosyanın üzerine yazar.
 
 Gemini API art arda 5 kez başarısız olursa toplu sorgu güvenlik için durdurulur.
 
