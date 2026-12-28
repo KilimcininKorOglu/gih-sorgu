@@ -2110,6 +2110,8 @@ func requestCaptchaCode(ctx context.Context, imageBuffer []byte, cfg *Config) (c
 		return "", fmt.Errorf("Gemini API isteği başarısız: %s", translateNetworkError(err)) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
 	}
 	if resp.StatusCode != 200 {
+		// Google names a suspended key in its message, and users share error texts
+		body = bytes.ReplaceAll(body, []byte(cfg.GeminiAPIKey), []byte("[API anahtarı]"))
 		return "", geminiStatusError(resp, body)
 	}
 

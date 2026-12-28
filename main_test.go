@@ -3607,6 +3607,33 @@ func TestHistoryFileIsPrivateAndKeepsTheDuration(t *testing.T) {
 	}
 }
 
+// Google names the key in the message for a suspended key.
+func TestGeminiErrorHidesTheAPIKey(t *testing.T) {
+	const key = "invented-key-0123456789"
+	message := "Permission denied: Consumer 'api_key:" + key + "' has been suspended."
+	tests := map[string]string{
+		"message": `{"error":{"status":"PERMISSION_DENIED","message":"` + message + `"}}`,
+		// The preview of a body without a message is cut inside the key
+		"cut preview": strings.Repeat("x", 190) + key,
+	}
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			site.geminiStatus, site.geminiBody = http.StatusForbidden, body
+			useFakeSite(t, site)
+			t.Setenv("GEMINI_API_KEY", key)
+			code, stdout, stderr := runCLI(t, "--json", "example.com")
+			if code != ExitAPIError || strings.Contains(stdout+stderr, key[:8]) {
+				t.Errorf("exit code = %d, want %d and no part of the key:\n%s%s", code, ExitAPIError, stdout, stderr)
+			}
+			if name == "message" && !strings.Contains(stdout, "has been suspended") {
+				t.Errorf("the reason is missing:\n%s", stdout)
+			}
+		})
+	}
+}
+
 // A field that cuts the text would query another domain or refuse a valid one.
 func TestTUIKeepsALongPastedAddress(t *testing.T) {
 	longest := strings.Repeat(strings.Repeat("a", 61)+".", 4) + "com"
