@@ -2000,6 +2000,13 @@ func TestSolveCaptchaWithGeminiErrors(t *testing.T) {
 		{"quota with a day of retry-after", 429, http.Header{"Retry-After": {"86400"}}, fixedBody(`{}`), wantRetryAfter(MaxRetryDelay)},
 		{"quota with an overflowing retry-after", 429, http.Header{"Retry-After": {"9223372036854775807"}}, fixedBody(`{}`), wantRetryAfter(MaxRetryDelay)},
 		{"quota without retry-after", 429, nil, fixedBody(`{}`), wantRetryAfter(0)},
+		{"quota with a delay in the body", 429, nil, retryInfoBody(`"20s"`), wantRetryAfter(20 * time.Second)},
+		{"quota with a fraction in the body", 429, nil, retryInfoBody(`"2.5s"`), wantRetryAfter(2500 * time.Millisecond)},
+		{"quota with a day in the body", 429, nil, retryInfoBody(`"86400s"`), wantRetryAfter(MaxRetryDelay)},
+		{"quota with a negative delay in the body", 429, nil, retryInfoBody(`"-5s"`), wantRetryAfter(0)},
+		{"quota with an unreadable delay in the body", 429, nil, retryInfoBody(`"soon"`), wantRetryAfter(0)},
+		{"quota with a number in the body", 429, nil, retryInfoBody(`20`), wantRetryAfter(0)},
+		{"quota with header and body", 429, http.Header{"Retry-After": {"7"}}, retryInfoBody(`"20s"`), wantRetryAfter(7 * time.Second)},
 		{"unauthorized", 401, nil, fixedBody(geminiAuthBody), wantPermanent},
 		{"invalid key", 400, nil, fixedBody(geminiInvalidKeyBody), wantPermanent},
 		{"forbidden", 403, nil, fixedBody(`{}`), wantPermanent},
@@ -2026,6 +2033,48 @@ func TestSolveCaptchaWithGeminiErrors(t *testing.T) {
 			if tt.check != nil {
 				tt.check(t, err)
 			}
+		})
+	}
+}
+
+// retryInfoBody returns a quota error in the form of the Gemini API with the
+// given JSON value as the retry delay.
+func retryInfoBody(delay string) func(t *testing.T) string {
+	return fixedBody(`{"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED","details":[` +
+		`{"@type":"type.googleapis.com/google.rpc.Help","links":[]},` +
+		`{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":` + delay + `}]}}`)
+}
+
+// Google asks clients to wait as long as a quota error says, and to back off
+// exponentially after other transient errors.
+func TestDelayAfterGeminiFailure(t *testing.T) {
+	tests := []struct {
+		name     string
+		status   int
+		body     func(t *testing.T) string
+		retry    int
+		min, max time.Duration
+	}{
+		{"quota with a delay", 429, retryInfoBody(`"20s"`), 0, 20 * time.Second, 20 * time.Second},
+		{"first outage", 503, fixedBody(`{}`), 0, time.Second, 1200 * time.Millisecond},
+		{"third outage", 503, fixedBody(`{}`), 2, 4 * time.Second, 4800 * time.Millisecond},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			site.geminiStatus, site.geminiBody = tt.status, tt.body(t)
+			useFakeSite(t, site)
+			runner := &batchRunner{cfg: testConfig(), progress: &BatchProgress{}}
+			captureOutput(t, func() {
+				_, batch := runner.attempt(t.Context(), "example.com", tt.retry)
+				_, tui := newTestModel().attemptQuery(t.Context(), "example.com", tt.retry)
+				for name, failure := range map[string]*attemptFailure{"batch": batch, "TUI": tui} {
+					if failure == nil || failure.delay < tt.min || failure.delay > tt.max {
+						t.Errorf("%s failure = %+v, want a delay from %v to %v", name, failure, tt.min, tt.max)
+					}
+				}
+			})
 		})
 	}
 }

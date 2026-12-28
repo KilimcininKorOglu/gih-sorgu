@@ -229,6 +229,23 @@ func (e *GeminiError) hasReason(reason string) bool {
 	return false
 }
 
+// retryDelay returns the delay of the RetryInfo entry in the error details, such
+// as "20s", or 0 when there is no usable one.
+func (e *GeminiError) retryDelay() time.Duration {
+	for _, raw := range e.Error.Details {
+		var info struct {
+			RetryDelay string `json:"retryDelay"`
+		}
+		if err := json.Unmarshal(raw, &info); err != nil {
+			continue
+		}
+		if delay, err := time.ParseDuration(info.RetryDelay); err == nil && delay > 0 {
+			return delay
+		}
+	}
+	return 0
+}
+
 // GeminiStageError marks a failure of the CAPTCHA solving stage, whatever its
 // cause, so the exit code and the error code do not depend on the error text.
 type GeminiStageError struct{ Inner error }
@@ -570,11 +587,11 @@ func isGeminiError(err error) bool {
 
 // geminiRetryDelay returns the wait after a failed Gemini call, preferring the
 // delay the server asked for.
-func geminiRetryDelay(err error) time.Duration {
+func geminiRetryDelay(err error, retry int) time.Duration {
 	if rae, ok := errors.AsType[*RetryAfterError](err); ok {
 		return rae.RetryAfter
 	}
-	return RetryDelay
+	return calculateRetryDelay(retry)
 }
 
 // attemptFailure describes a failed query attempt and how to go on after it.
@@ -907,7 +924,7 @@ func (m TUIModel) attemptQuery(ctx context.Context, domain string, retry int) (s
 
 	captchaCode, err := solveCaptchaWithGemini(ctx, captchaResult.ImageBuffer, m.config)
 	if err != nil {
-		return "", &attemptFailure{err: err, permanent: isPermanentError(err), delay: geminiRetryDelay(err)}
+		return "", &attemptFailure{err: err, permanent: isPermanentError(err), delay: geminiRetryDelay(err, retry)}
 	}
 
 	html, err := sorgulaSite(ctx, domain, captchaCode, captchaResult.Session, m.config)
@@ -1913,8 +1930,7 @@ func newGeminiRequest(ctx context.Context, imageBuffer []byte, cfg *Config) (*ht
 }
 
 // geminiStatusError turns a non-200 Gemini response into an error. A quota
-// error carries the delay of the Retry-After header when it has one, at most
-// MaxRetryDelay.
+// error carries the delay that the server asks for when it names one.
 func geminiStatusError(resp *http.Response, body []byte) error {
 	var geminiErr GeminiError
 	if err := json.Unmarshal(body, &geminiErr); err != nil || geminiErr.Error.Message == "" {
@@ -1931,9 +1947,8 @@ func geminiStatusError(resp *http.Response, body []byte) error {
 	switch resp.StatusCode {
 	case 429:
 		inner := fmt.Errorf("Gemini API kota aşıldı: %s", detail) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
-		if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && secs > 0 {
-			secs = min(secs, int(MaxRetryDelay/time.Second))
-			return &RetryAfterError{Inner: inner, RetryAfter: time.Duration(secs) * time.Second}
+		if delay := quotaRetryDelay(resp.Header, &geminiErr); delay > 0 {
+			return &RetryAfterError{Inner: inner, RetryAfter: delay}
 		}
 		return inner
 	case 401, 403:
@@ -1941,6 +1956,15 @@ func geminiStatusError(resp *http.Response, body []byte) error {
 	default:
 		return fmt.Errorf("Gemini API hatası: %s", detail) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
 	}
+}
+
+// quotaRetryDelay returns the delay of the Retry-After header, else the one of
+// the error details, at most MaxRetryDelay. It is 0 when neither names one.
+func quotaRetryDelay(header http.Header, geminiErr *GeminiError) time.Duration {
+	if secs, err := strconv.Atoi(header.Get("Retry-After")); err == nil && secs > 0 {
+		return time.Duration(min(secs, int(MaxRetryDelay/time.Second))) * time.Second
+	}
+	return min(geminiErr.retryDelay(), MaxRetryDelay)
 }
 
 // bodyPreview returns the first 200 bytes of a response body for an error text.
@@ -2750,7 +2774,7 @@ func (b *batchRunner) attempt(ctx context.Context, domain string, retry int) (st
 		return "", &attemptFailure{
 			err:       err,
 			permanent: isPermanentError(err),
-			delay:     geminiRetryDelay(err),
+			delay:     geminiRetryDelay(err, retry),
 			retryLog:  fmt.Sprintf("🔄 Yeniden deneniyor (%d/%d)...", retry+1, MaxRetries),
 		}
 	}
