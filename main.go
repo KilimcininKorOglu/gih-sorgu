@@ -2762,7 +2762,7 @@ func runQueries(args *CLIArgs) int {
 	// the program
 	context.AfterFunc(ctx, stop)
 
-	runner := &batchRunner{cfg: cfg, progressFile: progressFile, progress: progress}
+	runner := &batchRunner{cfg: cfg, progressFile: progressFile, progress: progress, mergeSaves: args.Resume}
 	if !runner.runAll(ctx, validDomains) {
 		return ExitInterrupted
 	}
@@ -2845,13 +2845,19 @@ func (bp *BatchProgress) add(result *QueryResult) {
 	bp.Results = append(bp.Results, result)
 }
 
+// domainSet returns the completed domains in lower case.
+func (bp *BatchProgress) domainSet() map[string]bool {
+	set := make(map[string]bool, len(bp.Domains))
+	for _, d := range bp.Domains {
+		set[strings.ToLower(d)] = true
+	}
+	return set
+}
+
 // remainingDomains returns the domains that progress does not hold yet
 // (case-insensitive).
 func remainingDomains(domains []string, progress *BatchProgress) []string {
-	completed := make(map[string]bool, len(progress.Domains))
-	for _, d := range progress.Domains {
-		completed[strings.ToLower(d)] = true
-	}
+	completed := progress.domainSet()
 	var remaining []string
 	for _, d := range domains {
 		if !completed[strings.ToLower(d)] {
@@ -2886,6 +2892,7 @@ type batchRunner struct {
 	cfg            *Config
 	progressFile   string // empty for a single query
 	progress       *BatchProgress
+	mergeSaves     bool          // keep the domains in progressFile; false lets the first save replace an old batch
 	session        *SessionCache // nil makes the next attempt open a new session
 	results        []*QueryResult
 	exitCode       int
@@ -3017,8 +3024,32 @@ func (b *batchRunner) saveCompleted(result *QueryResult) {
 		return
 	}
 	b.progress.add(result)
+	if b.mergeSaves {
+		b.mergeProgress()
+	}
 	if err := saveBatchProgress(b.progressFile, b.progress); err != nil {
 		log("⚠️ İlerleme kaydedilemedi: %s\n", err)
+		return
+	}
+	b.mergeSaves = true
+}
+
+// mergeProgress adds the completed domains of the progress file to the own
+// ones, because a parallel batch can have saved since the last read. A file
+// that cannot be read is replaced.
+func (b *batchRunner) mergeProgress() {
+	saved, err := loadBatchProgress(b.progressFile)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log("⚠️ %s okunamadı, üzerine yazılıyor: %s\n", b.progressFile, err)
+		}
+		return
+	}
+	own := b.progress.domainSet()
+	for _, r := range completedOnly(saved).Results {
+		if !own[strings.ToLower(r.Domain)] {
+			b.progress.add(r)
+		}
 	}
 }
 

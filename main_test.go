@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1878,6 +1879,44 @@ func TestTUIEscCancelsRunningRequest(t *testing.T) {
 	}
 	if len(site.queries) != 1 || m.state != stateInput {
 		t.Fatalf("queries = %v, state = %v; want no retry and the input screen", site.queries, m.state)
+	}
+}
+
+func TestBatchKeepsDomainsOfParallelBatch(t *testing.T) {
+	const progressFile = "gih-sorgu-progress.json"
+	for name, options := range map[string][]string{"resume": {"--json", "--resume"}, "new batch": {"--json"}} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			// Another process saves its result while the second query runs
+			site.onQuery = func(_ context.Context, domain string) error {
+				if domain != "a2.example.com" {
+					return nil
+				}
+				other, err := loadBatchProgress(progressFile)
+				if err != nil {
+					return err
+				}
+				other.add(&QueryResult{Domain: "b1.example.com", Parsed: true})
+				return saveBatchProgress(progressFile, other)
+			}
+			useFakeSite(t, site)
+			args := append(options, "a1.example.com", "a2.example.com", "a3.example.com")
+			if code, stdout, stderr := runCLI(t, args...); code != ExitSuccess {
+				t.Fatalf("exit code = %d, want %d:\n%s%s", code, ExitSuccess, stdout, stderr)
+			}
+			saved, err := loadBatchProgress(progressFile)
+			if err != nil {
+				t.Fatalf("read the checkpoint: %v", err)
+			}
+			slices.Sort(saved.Domains)
+			if got := strings.Join(saved.Domains, " "); got != "a1.example.com a2.example.com a3.example.com b1.example.com" {
+				t.Errorf("completed domains = %q, want those of both batches once", got)
+			}
+			if len(saved.Results) != len(saved.Domains) {
+				t.Errorf("checkpoint holds %d results for %d domains", len(saved.Results), len(saved.Domains))
+			}
+		})
 	}
 }
 
