@@ -2,6 +2,66 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.0] - 2026-12-28
+
+### Added
+- Accept pasted addresses and domain names with Turkish letters on the command line, in list files and in the TUI. An address is reduced to its host, and letters outside ASCII become punycode
+- Use the proxy of `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. An `https://` proxy address is not supported
+- Mark domains that GİH has not reviewed yet, in the text output, in the TUI and in the new JSON field `incelenmemis`. `engelliMi` keeps its meaning
+- `--verbose` writes a line with time and level to stderr for each HTTP request and failed attempt, without the API key, cookies or tokens
+- Report `queryDuration` and `queryDurationFormatted` for a failed domain in the JSON output
+
+### Changed
+- Accept only the documented variables from a `.env` file. Set any other variable, such as `SSL_CERT_FILE`, in the system environment
+- Keep the Gemini API key on the first host of a redirect, and refuse redirects that leave the GİH site
+- Remove the API key from Gemini error messages, and control characters from every text of the site and of Gemini
+- Skip history items without a valid domain, and read history and progress files only when they are regular files up to 100 MB
+- Move the TUI to version 2 of Bubble Tea, Bubbles and Lip Gloss
+- Build on Windows with the `Makefile` in Git Bash. `build.bat` is removed
+- Run the tests on Windows and macOS too, check for known vulnerabilities on every push and every week, and update dependencies with Dependabot (CI)
+- Rewrite the README
+
+### Fixed
+
+#### Exit codes and JSON output
+- Exit with code 130 and the error code `INTERRUPTED` after Ctrl+C or SIGTERM, and stop the running query at once
+- Exit with code 1 when the answer of the site cannot be read; it was 0
+- Exit with code 2 when an invalid domain was skipped and nothing else failed; it was 0. The JSON output has an error object for each skipped domain
+- Exit with code 1 for a rejected CAPTCHA code and for unclassified errors; it was the code of a network error
+- Report every failure of the CAPTCHA solving as an API error, and an invalid API key as `API_AUTH_ERROR` without retries
+- Report a connection that drops inside an answer of the site as `NETWORK_ERROR`
+- Reject unknown options, and options without a domain, with exit code 2
+
+#### Batch queries
+- Stop a batch after five domains in a row that failed because of guvenlinet.org.tr, as for Gemini, and report the domains that were not queried. The JSON output has an error object with the code `BATCH_STOPPED`
+- Query unreadable results again with `--resume`; they were stored as completed
+- Keep the progress of an interrupted batch when a single domain is queried, and warn about a corrupt progress file
+- Keep the domains of a parallel batch in the progress file
+- Record a domain as completed only after its result was written
+- Count only completed domains in the resume and cancellation messages
+
+#### Gemini and network
+- Wait as long as a Gemini quota error asks for, up to 30 seconds, and stop retrying permanent client errors
+- Refuse an invalid proxy address instead of connecting directly, and name the proxy when the connection to it fails
+- Show the remaining network errors in Turkish, also on Windows
+- Read `deflate` answers in the zlib format, and refuse a protocol switch that made a query wait forever
+
+#### TUI and history
+- Load the backup when `history.json` is corrupt; the history opened empty and then replaced the backup
+- Keep the queries of another running instance in the history
+- Fit the input box, the key help, the history list and long messages to the window
+- Stop `k` and `j` from scrolling the history while typing
+- Ignore the late answer of a cancelled query for the same domain
+- Write no log lines over the screen
+- Mark unreadable results in the history; they had the icon of an accessible domain
+
+#### Files and messages
+- Read `.env` and list files that start with a UTF-8 BOM; the first line was skipped
+- Reject a domain that is not valid UTF-8 instead of querying another name
+- Write files through a new temporary file with a random name, so a prepared link cannot redirect a save
+- Limit the length of the stored site message
+- Name the domain and the wait time in the messages of failed attempts, and write warnings to stderr
+
 ## [1.1.3] - 2026-12-28
 
 ### Changed
