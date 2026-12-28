@@ -1,6 +1,6 @@
 module github.com/KilimcininKorOglu/gih-sorgu
 
-go 1.25.12
+go 1.26.12
 
 require (
 	github.com/charmbracelet/bubbles v0.21.0

@@ -1,7 +1,7 @@
 # GİH Sorgu
 
 [![Release](https://img.shields.io/github/v/release/KilimcininKorOglu/gih-sorgu)](https://github.com/KilimcininKorOglu/gih-sorgu/releases)
-[![Go](https://img.shields.io/badge/Go-1.25.12+-00ADD8?logo=go)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.26.12+-00ADD8?logo=go)](https://go.dev/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 Türkiye'deki **Güvenli İnternet Hizmeti (GİH)** üzerinden domain engellenme durumunu sorgulayan Go CLI aracı.
@@ -27,7 +27,7 @@ Her sürümde binary'lerin SHA-256 değerlerini içeren `checksums.txt` dosyası
 
 ### Kaynak Koddan Derleme
 
-Go 1.25.12 veya daha yeni bir sürüm gerekir.
+Go 1.26.12 veya daha yeni bir sürüm gerekir.
 
 ```bash
 # Repoyu klonla
