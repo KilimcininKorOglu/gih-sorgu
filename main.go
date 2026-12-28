@@ -1451,10 +1451,55 @@ func loadConfig() (*Config, error) {
 
 	// Validation
 	if cfg.GeminiAPIKey == "" {
-		return nil, fmt.Errorf("GEMINI_API_KEY gerekli")
+		return nil, errNoAPIKey
+	}
+	if err := checkProxySettings(); err != nil {
+		return nil, err
 	}
 
 	return cfg, nil
+}
+
+// errNoAPIKey is the configuration error that printAPIKeyHelp explains.
+var errNoAPIKey = errors.New("GEMINI_API_KEY gerekli")
+
+// printConfigError prints a configuration error in text form.
+func printConfigError(err error) {
+	fmt.Fprintf(os.Stderr, "❌ %s\n", err)
+	if errors.Is(err, errNoAPIKey) {
+		printAPIKeyHelp()
+	}
+}
+
+// checkProxySettings reports a proxy variable with an unusable address. The
+// httpproxy package ignores such an address or uses a wrong host, so the
+// requests would leave the machine without the proxy. The error does not hold
+// the address, because that can hold a password.
+func checkProxySettings() error {
+	for _, name := range []string{"https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"} {
+		if value := os.Getenv(name); value != "" && !isProxyAddress(value) {
+			return fmt.Errorf("%s geçerli bir proxy adresi değil (örn. http://proxy.example.com:8080), paroladaki özel karakterleri percent-encoding ile yazın (örn. # için %%23)", name)
+		}
+	}
+	return nil
+}
+
+// isProxyAddress reports whether value is a proxy address with a supported
+// scheme, or without one, which means http. A path, query or fragment is the
+// sign of a password whose special characters are not escaped.
+func isProxyAddress(value string) bool {
+	if !strings.Contains(value, "://") {
+		value = "http://" + value
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.Hostname() == "" || strings.Trim(u.Path, "/")+u.RawQuery+u.Fragment != "" {
+		return false
+	}
+	switch u.Scheme {
+	case "http", "https", "socks5", "socks5h":
+		return true
+	}
+	return false
 }
 
 // ============================================================================
@@ -2521,8 +2566,7 @@ func printArgError(message string) {
 func runTUIMode() int {
 	cfg, err := loadConfig()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "❌ %s\n", err)
-		printAPIKeyHelp()
+		printConfigError(err)
 		fmt.Println()
 		fmt.Print("   Çıkmak için Enter'a basın...")
 		waitForEnter()
@@ -2564,8 +2608,7 @@ func runQueries(args *CLIArgs) int {
 		if jsonOutputMode {
 			outputJSONError(nil, err.Error(), ErrorCodeConfigError)
 		} else {
-			fmt.Fprintf(os.Stderr, "❌ %s\n", err)
-			printAPIKeyHelp()
+			printConfigError(err)
 		}
 		return ExitConfigError
 	}

@@ -735,6 +735,56 @@ func TestClientsHonorNoProxy(t *testing.T) {
 	}
 }
 
+// A proxy address that cannot be used must stop the program, because a direct
+// request would show the address of the machine that the user wanted to hide.
+func TestRunRefusesInvalidProxyAddress(t *testing.T) {
+	tests := []struct {
+		name, proxy string
+		valid       bool
+	}{
+		{"percent sign in the password", "http://user:secret%zz@proxy.example.com:8080", false},
+		{"hash in the password", "http://user:secret#x@proxy.example.com:8080", false},
+		{"hash after a digit password", "http://user:12#secret@proxy.example.com:8080", false},
+		{"slash in the password", "http://user:12/secret@proxy.example.com:8080", false},
+		{"letters in the port", "http://proxy.example.com:80a", false},
+		{"no host", "http://", false},
+		{"unknown scheme", "ftp://proxy.example.com:8080", false},
+		{"misspelled scheme", "http:/proxy.example.com:8080", false},
+		{"http", "http://proxy.example.com:8080", true},
+		{"http with a slash", "http://proxy.example.com:8080/", true},
+		{"escaped password", "http://user:pa%25ss%23@proxy.example.com:8080", true},
+		{"socks5", "socks5://127.0.0.1:1080", true},
+		{"no scheme", "proxy.example.com:8080", true},
+		{"IP without a scheme", "127.0.0.1:8080", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			useFakeSite(t, site)
+			setProxyEnv(t, tt.proxy, "")
+			code, stdout, stderr := runCLI(t, "--json", "example.com")
+			if tt.valid {
+				if code != ExitSuccess {
+					t.Fatalf("exit code = %d, want %d for a valid address:\n%s", code, ExitSuccess, stdout)
+				}
+				return
+			}
+			if code != ExitConfigError || site.sessionCalls != 0 {
+				t.Errorf("exit code = %d, site requests = %d; want %d before any request", code, site.sessionCalls, ExitConfigError)
+			}
+			assertJSONErrors(t, stdout, ErrorCodeConfigError)
+			if !strings.Contains(stdout, "HTTPS_PROXY") || strings.Contains(stdout+stderr, "secret") {
+				t.Errorf("output = %s%s, want the name of the variable without its value", stdout, stderr)
+			}
+			_, stdout, stderr = runCLI(t, "example.com")
+			if !strings.Contains(stderr, "HTTPS_PROXY") || strings.Contains(stdout, "aistudio.google.com") {
+				t.Errorf("text output = %s%s, want the proxy error without the API key help", stdout, stderr)
+			}
+		})
+	}
+}
+
 // redirectChain answers each request with a redirect to the next address and
 // records the headers that each address got.
 type redirectChain struct {
@@ -1200,6 +1250,7 @@ func isolate(t *testing.T) {
 	t.Setenv("GEMINI_MAX_TOKENS", "")
 	t.Setenv("USER_AGENT", "")
 	t.Setenv("RATE_LIMIT_DELAY", "1")
+	setProxyEnv(t, "", "")
 }
 
 func testConfig() *Config {

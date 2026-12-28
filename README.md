@@ -223,16 +223,16 @@ Hata durumunda makine tarafından okunabilir bir hata nesnesi döner:
 }
 ```
 
-| errorCode             | Anlam                         |
-|-----------------------|-------------------------------|
-| `INVALID_ARGUMENTS`   | Geçersiz argüman veya domain  |
-| `CONFIG_ERROR`        | Config hatası (API key eksik) |
-| `NETWORK_ERROR`       | Ağ hatası                     |
-| `API_ERROR`           | Gemini API hatası             |
-| `API_AUTH_ERROR`      | Gemini API kimlik doğrulama   |
-| `CAPTCHA_SOLVE_ERROR` | CAPTCHA çözülemedi            |
-| `GENERAL_ERROR`       | Sınıflandırılamayan hata      |
-| `INTERRUPTED`         | Sorgu `Ctrl+C` ile kesildi    |
+| errorCode             | Anlam                                                    |
+|-----------------------|----------------------------------------------------------|
+| `INVALID_ARGUMENTS`   | Geçersiz argüman veya domain                             |
+| `CONFIG_ERROR`        | Config hatası (API key eksik veya proxy adresi geçersiz) |
+| `NETWORK_ERROR`       | Ağ hatası                                                |
+| `API_ERROR`           | Gemini API hatası                                        |
+| `API_AUTH_ERROR`      | Gemini API kimlik doğrulama                              |
+| `CAPTCHA_SOLVE_ERROR` | CAPTCHA çözülemedi                                       |
+| `GENERAL_ERROR`       | Sınıflandırılamayan hata                                 |
+| `INTERRUPTED`         | Sorgu `Ctrl+C` ile kesildi                               |
 
 ## Dosya Listesi Formatı
 
@@ -246,15 +246,15 @@ example.net
 
 ## Exit Kodları
 
-| Kod | Anlam                                           |
-|-----|-------------------------------------------------|
-| 0   | Başarılı                                        |
-| 1   | Genel hata veya okunamayan yanıt (`BİLİNMİYOR`) |
-| 2   | Geçersiz argüman                                |
-| 3   | Config hatası (API key eksik)                   |
-| 4   | Ağ hatası                                       |
-| 5   | API hatası                                      |
-| 130 | Sorgu `Ctrl+C` veya `SIGTERM` ile kesildi       |
+| Kod | Anlam                                                    |
+|-----|----------------------------------------------------------|
+| 0   | Başarılı                                                 |
+| 1   | Genel hata veya okunamayan yanıt (`BİLİNMİYOR`)          |
+| 2   | Geçersiz argüman                                         |
+| 3   | Config hatası (API key eksik veya proxy adresi geçersiz) |
+| 4   | Ağ hatası                                                |
+| 5   | API hatası                                               |
+| 130 | Sorgu `Ctrl+C` veya `SIGTERM` ile kesildi                |
 
 ## Güvenlik Notu
 
