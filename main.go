@@ -1386,12 +1386,22 @@ func verbose(level, format string, args ...any) {
 // send sends the request with client. In --verbose mode it describes each
 // request, redirects included.
 func send(client *http.Client, req *http.Request) (*http.Response, error) {
-	if !verboseMode {
-		return client.Do(req)
+	if verboseMode {
+		traced := *client
+		traced.Transport = verboseTransport{client.Transport}
+		client = &traced
 	}
-	traced := *client
-	traced.Transport = verboseTransport{client.Transport}
-	return traced.Do(req)
+	resp, err := client.Do(req)
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		return resp, err
+	}
+	// The body is now the bare connection. No timeout and no cancellation ends
+	// a read of it, so close it and let the caller report the status.
+	if err := resp.Body.Close(); err != nil {
+		return nil, err
+	}
+	resp.Body = http.NoBody
+	return resp, nil
 }
 
 // verboseTransport writes one line for each request that next sends.

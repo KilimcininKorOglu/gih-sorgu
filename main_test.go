@@ -3607,6 +3607,72 @@ func TestHistoryFileIsPrivateAndKeepsTheDuration(t *testing.T) {
 	}
 }
 
+// serverTransport sends every request to a local plain HTTP server.
+type serverTransport struct{ host string }
+
+func (s serverTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	local := req.Clone(req.Context())
+	local.URL.Scheme, local.URL.Host = "http", s.host
+	return http.DefaultTransport.RoundTrip(local)
+}
+
+// newSwitchServer answers every request with a protocol switch and keeps the
+// connection open until the test ends.
+func newSwitchServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	done := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		if _, err := io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); err != nil {
+			t.Errorf("write: %v", err)
+		}
+		<-done
+		if err := conn.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	}))
+	t.Cleanup(func() {
+		close(done)
+		server.Close()
+	})
+	return server
+}
+
+// After a protocol switch no timeout and no cancellation ends a read.
+func TestProtocolSwitchEndsEveryRequest(t *testing.T) {
+	isolate(t)
+	server := newSwitchServer(t)
+	useFakeSite(t, newFakeSite())
+	transport := serverTransport{server.Listener.Addr().String()}
+	secureClient, insecureClient = &http.Client{Transport: transport}, &http.Client{Transport: transport}
+	cfg := testConfig()
+	session := &SessionCache{CSRFToken: fakeToken, LastUpdate: time.Now()}
+
+	for name, request := range map[string]func() error{
+		"session": func() error { _, err := getSession(t.Context(), cfg); return err },
+		"CAPTCHA": func() error { _, err := getCaptcha(t.Context(), cfg, session); return err },
+		"Gemini":  func() error { _, err := solveCaptchaWithGemini(t.Context(), []byte(fakePNG), cfg); return err },
+		"query":   func() error { _, err := sorgulaSite(t.Context(), "example.com", fakeCode, session, cfg); return err },
+	} {
+		for _, verboseMode = range []bool{false, true} {
+			result := make(chan error, 1)
+			go func() { result <- request() }()
+			select {
+			case err := <-result:
+				if err == nil || !strings.Contains(err.Error(), "HTTP 101") {
+					t.Errorf("%s: error = %v, want one that names HTTP 101", name, err)
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("%s: no answer within one second", name)
+			}
+		}
+	}
+}
+
 // Google names the key in the message for a suspended key.
 func TestGeminiErrorHidesTheAPIKey(t *testing.T) {
 	const key = "invented-key-0123456789"
