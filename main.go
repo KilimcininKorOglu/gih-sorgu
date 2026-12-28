@@ -35,6 +35,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -423,13 +424,24 @@ func loadHistory() []HistoryItem {
 		fmt.Fprintf(os.Stderr, "⚠️ history.json yüklenemedi, backup kullanılıyor\n")
 		hf = backup
 	}
-
-	// Convert DurationMs back to duration
-	for i := range hf.Items {
-		hf.Items[i].duration = time.Duration(hf.Items[i].DurationMs) * time.Millisecond
-	}
-
 	return hf.Items
+}
+
+// mergeHistory adds the items of the history file to items, because another
+// instance can have saved since the last read. The newest item of a domain
+// wins. saveHistory reads the file again and reports a read error.
+func mergeHistory(items []HistoryItem) []HistoryItem {
+	hf, _, err := readHistoryFile(historyFileName)
+	if err != nil {
+		return items
+	}
+	all := slices.Concat(hf.Items, items)
+	slices.SortStableFunc(all, func(a, b HistoryItem) int { return a.Timestamp.Compare(b.Timestamp) })
+	var merged []HistoryItem
+	for _, item := range all {
+		merged = upsertHistory(merged, item)
+	}
+	return merged
 }
 
 // readHistoryFile reads and decodes a history file. It also returns the raw
@@ -441,6 +453,10 @@ func readHistoryFile(filename string) (hf HistoryFile, data []byte, err error) {
 	}
 	if err := json.Unmarshal(data, &hf); err != nil {
 		return hf, nil, fmt.Errorf("%s bozuk: %w", filename, err)
+	}
+	// Convert DurationMs back to duration
+	for i := range hf.Items {
+		hf.Items[i].duration = time.Duration(hf.Items[i].DurationMs) * time.Millisecond
 	}
 	return hf, data, nil
 }
@@ -901,7 +917,7 @@ func (m TUIModel) handleQueryMsg(msg QueryMsg) TUIModel {
 		item.Result = msg.Result
 		item.duration = msg.Duration
 	}
-	m.history = upsertHistory(m.history, item)
+	m.history = upsertHistory(mergeHistory(m.history), item)
 
 	m.notice = ""
 	if err := saveHistory(m.history); err != nil {

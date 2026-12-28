@@ -2909,6 +2909,34 @@ func TestTUIQueryMsgRecordsResult(t *testing.T) {
 	assertHistoryFile(t, "example.com")
 }
 
+// finishQuery gives the model the answer to a query for domain.
+func finishQuery(t *testing.T, m TUIModel, domain, message string) TUIModel {
+	t.Helper()
+	m.state, m.currentQuery = stateQuerying, domain
+	m, _ = press(t, m, QueryMsg{Domain: domain, Result: &QueryResult{Domain: domain, Parsed: true, Mesaj: &message}, Duration: time.Second})
+	return m
+}
+
+func TestTUIKeepsHistoryOfAnotherInstance(t *testing.T) {
+	t.Chdir(t.TempDir())
+	first, second := newTestModel(), newTestModel()
+	first = finishQuery(t, first, "a.example.com", "old")
+	second = finishQuery(t, second, "b.example.com", "b")
+	finishQuery(t, second, "A.example.com", "new")
+	first = finishQuery(t, first, "c.example.com", "c")
+
+	for name, items := range map[string][]HistoryItem{"file": loadHistory(), "screen": first.history} {
+		var got []string
+		for _, item := range items {
+			got = append(got, fmt.Sprintf("%s=%s/%s", item.Domain, deref(item.Result.Mesaj), item.duration))
+		}
+		want := "b.example.com=b/1s A.example.com=new/1s c.example.com=c/1s"
+		if strings.Join(got, " ") != want {
+			t.Errorf("history of the %s = %v, want %s", name, got, want)
+		}
+	}
+}
+
 func TestTUIIgnoresResultOfCancelledQuery(t *testing.T) {
 	isolate(t)
 	useFakeSite(t, newFakeSite())
