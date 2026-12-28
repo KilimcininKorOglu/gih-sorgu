@@ -1,12 +1,12 @@
 # GİH Sorgu
 
 [![Release](https://img.shields.io/github/v/release/KilimcininKorOglu/gih-sorgu)](https://github.com/KilimcininKorOglu/gih-sorgu/releases)
-[![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?logo=go)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.25.12+-00ADD8?logo=go)](https://go.dev/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 Türkiye'deki **Güvenli İnternet Hizmeti (GİH)** üzerinden domain engellenme durumunu sorgulayan Go CLI aracı.
 
-Google Gemini API kullanarak CAPTCHA'yı otomatik çözer. Tek dosya, cross-platform binary (~7MB).
+Google Gemini API kullanarak CAPTCHA'yı otomatik çözer. Tek dosya, cross-platform binary.
 
 ## Kurulum
 
@@ -23,18 +23,22 @@ Google Gemini API kullanarak CAPTCHA'yı otomatik çözer. Tek dosya, cross-plat
 | macOS    | Intel         | `gih-sorgu-darwin-amd64`      |
 | macOS    | Apple Silicon | `gih-sorgu-darwin-arm64`      |
 
+Her sürümde binary'lerin SHA-256 değerlerini içeren `checksums.txt` dosyası da yer alır.
+
 ### Kaynak Koddan Derleme
+
+Go 1.25.12 veya daha yeni bir sürüm gerekir.
 
 ```bash
 # Repoyu klonla
 git clone https://github.com/KilimcininKorOglu/gih-sorgu.git
 cd gih-sorgu
 
-# Mevcut platform icin derle
+# Mevcut platform için derle
 make build            # Linux/macOS
 build.bat build       # Windows
 
-# Tum platformlar icin cross-compile (dist/ dizinine)
+# Tüm platformlar için cross-compile (dist/ dizinine)
 make build-all        # Linux/macOS
 build.bat build-all   # Windows
 ```
@@ -43,34 +47,38 @@ build.bat build-all   # Windows
 
 | Komut               | Açıklama                          |
 |---------------------|-----------------------------------|
-| `make lint`         | `go fmt` + `go vet` çalıştırır     |
+| `make lint`         | `go fmt` + `go vet` çalıştırır    |
 | `make test`         | Tüm testleri çalıştırır           |
 | `make test-race`    | Testleri race detector ile koşar  |
 | `make test-cover`   | Test kapsamını ölçer              |
+| `make test-verbose` | Testleri ayrıntılı çıktıyla koşar |
+| `make bench`        | Benchmark'ları çalıştırır         |
 | `make run`          | Derleyip TUI'yi başlatır          |
 | `make clean`        | Build çıktılarını temizler        |
 
-Windows'ta `build.bat <hedef>` kullanın (`build`, `build-all`, `lint`, `test`, `run`, `clean`).
+Windows'ta aynı hedefler `build.bat <hedef>` ile çalışır. `build.bat` argümansız çalıştırılırsa `build-all` hedefini çalıştırır.
 
 ### Gereksinimler
 
-- **Gemini API Key** - [Google AI Studio](https://aistudio.google.com/app/apikey) adresinden ücretsiz alınabilir
+- **Gemini API Key**: [Google AI Studio](https://aistudio.google.com/app/apikey) adresinden ücretsiz alınabilir.
 
 ## Yapılandırma
 
-`.env` dosyasını executable ile aynı dizine oluşturun. Geliştirme sırasında çalışma dizinindeki `.env` dosyası da okunur.
+`.env` dosyasını executable ile aynı dizine oluşturun. Program önce bu dosyayı, ardından çalışma dizinindeki `.env` dosyasını okur. Değişkenler sistem ortamından da verilebilir.
 
 ```env
 GEMINI_API_KEY=your_api_key_here
 ```
 
-| Değişken            | Zorunlu | Varsayılan         | Açıklama                             |
-|---------------------|---------|--------------------|--------------------------------------|
-| `GEMINI_API_KEY`    | Evet    | -                  | Google Gemini API anahtarı           |
-| `GEMINI_MODEL`      | -       | `gemini-2.5-flash` | Kullanılacak Gemini modeli           |
-| `GEMINI_MAX_TOKENS` | -       | `256`              | Maksimum çıktı token sayısı (1-8192) |
-| `USER_AGENT`        | -       | Firefox UA         | HTTP isteklerinde User-Agent         |
-| `RATE_LIMIT_DELAY`  | -       | `500`              | Sorgular arası bekleme (ms, 0-10000) |
+| Değişken            | Zorunlu | Varsayılan         | Açıklama                                  |
+|---------------------|---------|--------------------|-------------------------------------------|
+| `GEMINI_API_KEY`    | Evet    | -                  | Google Gemini API anahtarı                |
+| `GEMINI_MODEL`      | -       | `gemini-2.5-flash` | Kullanılacak Gemini modeli                |
+| `GEMINI_MAX_TOKENS` | -       | `256`              | Maksimum çıktı token sayısı (1-8192)      |
+| `USER_AGENT`        | -       | Firefox UA         | HTTP isteklerinde User-Agent              |
+| `RATE_LIMIT_DELAY`  | -       | `500`              | Sorgular arası bekleme (ms, en çok 10000) |
+
+`RATE_LIMIT_DELAY` için `0` ya da sayı olmayan bir değer verilirse varsayılan 500 ms kullanılır. `.env` satırlarındaki `export ` öneki desteklenir. Hatalı satırlar için stderr'e uyarı yazılır.
 
 ## Kullanım
 
@@ -83,19 +91,23 @@ Argümansız çalıştırınca interaktif TUI açılır (Windows'ta exe'ye çift
 ```
 
 **TUI Kontrolleri:**
-- `Enter` - Domain sorgula
-- `Tab` - Geçmişten seç (yeniden eskiye döngü)
-- `↑/↓` - Geçmişte gezin
-- `Esc` - Çıkış (sonuç/hata ekranında girişe döner)
+
+| Tuş           | Giriş ekranı                     | Sorgu sırasında                  | Sonuç / hata ekranı |
+|---------------|----------------------------------|----------------------------------|---------------------|
+| `Enter`       | Domain'i sorgular                | -                                | Girişe döner        |
+| `Tab`         | Geçmişten seçer (yeniden eskiye) | -                                | -                   |
+| `↑/↓` (`k/j`) | Geçmiş listesini kaydırır        | -                                | -                   |
+| `Esc`         | Programdan çıkar                 | Sorguyu iptal eder, girişe döner | Girişe döner        |
+| `Ctrl+C`      | Programdan çıkar                 | Programdan çıkar                 | Programdan çıkar    |
 
 ### CLI Modu
 
 ```bash
 # Tek domain sorgula
-./gih-sorgu discord.com
+./gih-sorgu example.com
 
 # Birden fazla domain
-./gih-sorgu discord.com twitter.com google.com
+./gih-sorgu example.com example.org example.net
 
 # Dosyadan liste oku
 ./gih-sorgu --liste sites.txt
@@ -104,7 +116,7 @@ Argümansız çalıştırınca interaktif TUI açılır (Windows'ta exe'ye çift
 ./gih-sorgu --liste sites.txt --resume
 
 # JSON formatında çıktı
-./gih-sorgu --json discord.com
+./gih-sorgu --json example.com
 
 # Yardım ve versiyon
 ./gih-sorgu --help
@@ -113,23 +125,32 @@ Argümansız çalıştırınca interaktif TUI açılır (Windows'ta exe'ye çift
 
 ### Toplu Sorgu ve Devam Etme
 
-`--liste` ile çoklu sorgu yapıldığında her başarılı sorgudan sonra ilerleme bir checkpoint dosyasına yazılır:
+Birden fazla domain sorgulandığında:
+
+- Her domain'den önce `[N/toplam]` satırı yazılır.
+- Aynı domain büyük/küçük harf farkı gözetilmeden tek kez sorgulanır.
+- Sorgular arasında `RATE_LIMIT_DELAY` kadar beklenir.
+- Sonda engelli, erişilebilir, bilinmiyor ve hatalı sorgu sayılarını gösteren bir özet yazılır (`--json` modunda yazılmaz).
+
+Her başarılı sorgudan sonra ilerleme bir checkpoint dosyasına yazılır:
 
 - `--liste sites.txt` için `sites.txt.progress.json`
 - Argümanla verilen domainler için `gih-sorgu-progress.json`
 
-Sorgu `Ctrl+C` veya `SIGTERM` ile kesilirse temiz kapanır. `--resume` eklendiğinde daha önce tamamlanan domainler atlanır ve kalanlardan devam edilir. Checkpoint dosyası otomatik silinmez; yeni bir tam çalıştırma için elle silin.
+Sorgu `Ctrl+C` veya `SIGTERM` ile kesilirse sürmekte olan sorgu bitince temiz kapanır. `--resume` eklendiğinde daha önce tamamlanan domainler atlanır ve kalanlardan devam edilir. Checkpoint dosyası otomatik silinmez; yeni bir tam çalıştırma için elle silin.
 
 Gemini API art arda 5 kez başarısız olursa toplu sorgu güvenlik için durdurulur.
 
 ## Örnek Çıktı
 
+Aşağıdaki çıktılar örnek değerler içerir.
+
 ### Normal Çıktı
 
 ```
 ════════════════════════════════════════════════════════════
-📌 Domain: discord.com
-⏱️ Sorgu Süresi: 1.95s
+📌 Domain: example.com
+⏱️  Sorgu Süresi: 1.95s
 ════════════════════════════════════════════════════════════
 🚫 Durum: ENGELLİ
 ────────────────────────────────────────────────────────────
@@ -141,6 +162,8 @@ Gemini API art arda 5 kez başarısız olursa toplu sorgu güvenlik için durdur
 ════════════════════════════════════════════════════════════
 ```
 
+Yanıt ayrıştırılamazsa durum `⚠️ Durum: BİLİNMİYOR` olarak gösterilir.
+
 ### JSON Çıktı (`--json`)
 
 ```json
@@ -149,15 +172,19 @@ Gemini API art arda 5 kez başarısız olursa toplu sorgu güvenlik için durdur
   "status": true,
   "queryDuration": 1950,
   "queryDurationFormatted": "1.95s",
-  "domain": "discord.com",
+  "domain": "example.com",
   "aileProfili": "engelli",
   "cocukProfili": "engelli",
   "engelliMi": true,
   "parsed": true,
-  "engelTarihi": "2024-10-20 22:34:15",
-  "mesaj": "Bu alan adı aile ve çocuk profilinde görüntülenememektedir."
+  "mesaj": "Bu alan adı aile ve çocuk profilinde görüntülenememektedir.",
+  "engelTarihi": "2024-10-20 22:34:15"
 }
 ```
+
+- `queryDuration` milisaniye cinsindendir.
+- `aileProfili` ve `cocukProfili` alanları `engelli` ya da `erisim` değerini alır.
+- `parsed: false` yanıtın ayrıştırılamadığını gösterir.
 
 ### JSON Hata Çıktısı (`--json`)
 
@@ -167,30 +194,30 @@ Hata durumunda makine tarafından okunabilir bir hata nesnesi döner:
 {
   "timestamp": "2024-12-06T12:00:00Z",
   "status": false,
-  "domain": "discord.com",
-  "error": "Gemini API isteği başarısız",
+  "domain": "example.com",
+  "error": "Gemini API isteği başarısız: ...",
   "errorCode": "API_ERROR"
 }
 ```
 
-| errorCode             | Anlam                        |
-|-----------------------|------------------------------|
-| `INVALID_ARGUMENTS`   | Geçersiz argüman veya domain |
-| `CONFIG_ERROR`        | Config hatası (API key eksik)|
-| `NETWORK_ERROR`       | Ağ hatası                    |
-| `API_ERROR`           | Gemini API hatası            |
-| `API_AUTH_ERROR`      | Gemini API kimlik doğrulama  |
+| errorCode             | Anlam                         |
+|-----------------------|-------------------------------|
+| `INVALID_ARGUMENTS`   | Geçersiz argüman veya domain  |
+| `CONFIG_ERROR`        | Config hatası (API key eksik) |
+| `NETWORK_ERROR`       | Ağ hatası                     |
+| `API_ERROR`           | Gemini API hatası             |
+| `API_AUTH_ERROR`      | Gemini API kimlik doğrulama   |
 | `CAPTCHA_SOLVE_ERROR` | CAPTCHA çözülemedi            |
-| `GENERAL_ERROR`       | Sınıflandırılamayan hata     |
+| `GENERAL_ERROR`       | Sınıflandırılamayan hata      |
 
 ## Dosya Listesi Formatı
 
 ```text
 # sites.txt - Her satırda bir domain
-discord.com
-twitter.com
-# Yorum satırları # ile başlar
-google.com
+example.com
+example.org
+# Yorum satırları # ile başlar, boş satırlar atlanır
+example.net
 ```
 
 ## Exit Kodları
@@ -206,12 +233,12 @@ google.com
 
 ## Güvenlik Notu
 
-- SSL sertifika doğrulaması `guvenlinet.org.tr` sertifika zinciri sorunu nedeniyle devre dışı bırakılmıştır
-- API anahtarınızı `.env` dosyasında saklayın, commit etmeyin
+- `guvenlinet.org.tr` eksik bir sertifika zinciri sunduğu için yalnız bu site için SSL sertifika doğrulaması kapalıdır. Gemini API istekleri sertifika doğrulamasıyla (TLS 1.2+) yapılır.
+- API anahtarınızı `.env` dosyasında saklayın, commit etmeyin.
 
 ## Geçmiş
 
-Sorgu geçmişi `history.json` dosyasında saklanır (max 100 kayıt). TUI modunda `Tab` tuşuyla geçmişten seçim yapabilirsiniz.
+Sorgu geçmişi çalışma dizinindeki `history.json` dosyasında saklanır (en çok 100 kayıt, her domain için bir kayıt). Dosyanın önceki hâli `history.json.bak` olarak yedeklenir. TUI modunda `Tab` tuşuyla geçmişten seçim yapabilirsiniz.
 
 ## Lisans
 
