@@ -807,53 +807,7 @@ func (m TUIModel) View() string {
 		s.WriteString(" Domain girin:\n")
 		s.WriteString(inputStyle.Render(m.textInput.View()))
 		s.WriteString("\n")
-
-		// Show history
-		if len(m.history) > 0 {
-			s.WriteString("\n")
-			visibleCount := m.getVisibleHistoryCount()
-			canScrollUp := m.historyOffset < len(m.history)-visibleCount
-			canScrollDown := m.historyOffset > 0
-
-			// Header with scroll indicators
-			scrollInfo := ""
-			if len(m.history) > visibleCount {
-				scrollInfo = fmt.Sprintf(" [%d/%d]", len(m.history)-m.historyOffset, len(m.history))
-			}
-			fmt.Fprintf(&s, " 📜 Geçmiş%s:\n", scrollInfo)
-
-			// Show scroll up indicator
-			if canScrollUp {
-				s.WriteString("   ▲ (↑ daha eski)\n")
-			}
-
-			// Calculate visible range
-			end := len(m.history) - m.historyOffset
-			start := end - visibleCount
-			start = max(start, 0)
-
-			for i := start; i < end; i++ {
-				item := m.history[i]
-				icon := "✅"
-				if item.Error != "" {
-					icon = "❌"
-				} else if item.Result != nil && item.Result.EngelliMi {
-					icon = "🚫"
-				}
-				timeAgo := formatTimeAgo(item.Timestamp)
-				if item.Error == "" && item.duration > 0 {
-					fmt.Fprintf(&s, "   %s %s (%s, %s)\n", icon, item.Domain, timeAgo, formatDuration(item.duration))
-				} else {
-					fmt.Fprintf(&s, "   %s %s (%s)\n", icon, item.Domain, timeAgo)
-				}
-			}
-
-			// Show scroll down indicator
-			if canScrollDown {
-				s.WriteString("   ▼ (↓ daha yeni)\n")
-			}
-		}
-
+		s.WriteString(m.renderHistory())
 		s.WriteString("\n")
 		s.WriteString(" enter: sorgula • tab: geçmişten seç • ↑↓: kaydır • esc: çıkış")
 
@@ -878,6 +832,53 @@ func (m TUIModel) View() string {
 
 	s.WriteString("\n")
 	return s.String()
+}
+
+// renderHistory renders the visible window of the query history
+func (m TUIModel) renderHistory() string {
+	if len(m.history) == 0 {
+		return ""
+	}
+
+	var s strings.Builder
+	visibleCount := m.getVisibleHistoryCount()
+
+	// Header with scroll indicators
+	scrollInfo := ""
+	if len(m.history) > visibleCount {
+		scrollInfo = fmt.Sprintf(" [%d/%d]", len(m.history)-m.historyOffset, len(m.history))
+	}
+	fmt.Fprintf(&s, "\n 📜 Geçmiş%s:\n", scrollInfo)
+
+	if m.historyOffset < len(m.history)-visibleCount {
+		s.WriteString("   ▲ (↑ daha eski)\n")
+	}
+
+	end := len(m.history) - m.historyOffset
+	start := max(end-visibleCount, 0)
+	for i := start; i < end; i++ {
+		s.WriteString(m.history[i].render())
+	}
+
+	if m.historyOffset > 0 {
+		s.WriteString("   ▼ (↓ daha yeni)\n")
+	}
+	return s.String()
+}
+
+// render renders one history line
+func (item HistoryItem) render() string {
+	icon := "✅"
+	if item.Error != "" {
+		icon = "❌"
+	} else if item.Result != nil && item.Result.EngelliMi {
+		icon = "🚫"
+	}
+	timeAgo := formatTimeAgo(item.Timestamp)
+	if item.Error == "" && item.duration > 0 {
+		return fmt.Sprintf("   %s %s (%s, %s)\n", icon, item.Domain, timeAgo, formatDuration(item.duration))
+	}
+	return fmt.Sprintf("   %s %s (%s)\n", icon, item.Domain, timeAgo)
 }
 
 // renderResult renders the query result
