@@ -41,6 +41,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textinput"
@@ -254,7 +255,7 @@ func (e *GeminiError) retryDelay() time.Duration {
 // cause, so the exit code and the error code do not depend on the error text.
 type GeminiStageError struct{ Inner error }
 
-func (e *GeminiStageError) Error() string { return e.Inner.Error() }
+func (e *GeminiStageError) Error() string { return cleanText(e.Inner.Error()) }
 func (e *GeminiStageError) Unwrap() error { return e.Inner }
 
 // Gemini errors that another attempt cannot fix: a refused API key, and every
@@ -593,7 +594,7 @@ func translateNetworkError(err error) string {
 			return message.text
 		}
 	}
-	return err.Error()
+	return cleanText(err.Error()) // it can quote the answer of a proxy
 }
 
 // networkMessages holds the text for each known cause of a network error. The
@@ -2306,7 +2307,7 @@ func sorgulaSite(ctx context.Context, domain, captchaCode string, session *Sessi
 	// Validate response format
 	contentType := resp.Header.Get("Content-Type")
 	if !strings.Contains(contentType, "text/html") {
-		return "", fmt.Errorf("beklenmedik yanıt formatı: %s", contentType)
+		return "", fmt.Errorf("beklenmedik yanıt formatı: %s", cleanText(contentType))
 	}
 
 	html = string(body)
@@ -2385,8 +2386,23 @@ func firstGroup(re *regexp.Regexp, s string) *string {
 	if len(matches) < 2 {
 		return nil
 	}
-	group := strings.Clone(strings.TrimSpace(matches[1]))
+	group := cleanText(strings.Clone(strings.TrimSpace(matches[1])))
 	return &group
+}
+
+// cleanText removes the control characters of a remote text, because they can
+// erase the terminal or write to the clipboard. A line break or tab becomes a
+// space.
+func cleanText(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			return ' '
+		case unicode.IsControl(r):
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // ============================================================================

@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -1175,6 +1176,8 @@ type fakeSite struct {
 	geminiReadErr error
 	closeErr      error                         // returned when a response body is closed
 	dropBody      func(req *http.Request) error // error at the end of the body; nil sends it whole
+	queryStatus   int
+	queryType     string // content type of the query answer
 	queryHTML     func(domain string, call int) string
 	onQuery       func(ctx context.Context, domain string) error // runs before the answer
 
@@ -1196,6 +1199,8 @@ func newFakeSite() *fakeSite {
 		captchaBody:   fakePNG,
 		geminiStatus:  http.StatusOK,
 		geminiBody:    geminiOK,
+		queryStatus:   http.StatusOK,
+		queryType:     "text/html; charset=UTF-8",
 		queryHTML:     func(string, int) string { return accessibleHTML },
 	}
 }
@@ -1307,7 +1312,7 @@ func (f *fakeSite) query(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
-	header := http.Header{"Content-Type": {"text/html; charset=UTF-8"}}
+	header := http.Header{"Content-Type": {f.queryType}}
 	if form.Get("csrf_token") != fakeToken {
 		return fakeResponse(req, http.StatusOK, header, badTokenHTML), nil
 	}
@@ -1315,7 +1320,7 @@ func (f *fakeSite) query(req *http.Request) (*http.Response, error) {
 	if form.Get("security_code") != fakeCode || !hasCookies(req, "PHPSESSID=sess1", "captcha=c1") {
 		return fakeResponse(req, http.StatusOK, header, wrongCodeHTML), nil
 	}
-	return fakeResponse(req, http.StatusOK, header, f.queryHTML(domain, len(f.queries))), nil
+	return fakeResponse(req, f.queryStatus, header, f.queryHTML(domain, len(f.queries))), nil
 }
 
 // hasCookies reports whether the request holds each name=value pair.
@@ -2020,6 +2025,47 @@ func TestTUIEscCancelsRunningRequest(t *testing.T) {
 	}
 	if len(site.queries) != 1 || m.state != stateInput {
 		t.Fatalf("queries = %v, state = %v; want no retry and the input screen", site.queries, m.state)
+	}
+}
+
+// The connection to the site does not prove who wrote a text, so it must not
+// control the terminal: OSC 52 writes to the clipboard, CSI 2J clears the screen.
+func TestRemoteTextHasNoControlCharacters(t *testing.T) {
+	const evil = "\x1b]52;c;ZWNobw==\x07\x1b[2J\u009b31m\x7fvisible\r\ntext"
+	formError := strings.Replace(badTokenHTML, "Oturum", evil, 1)
+	tests := map[string]func(site *fakeSite){
+		"site message": func(site *fakeSite) {
+			site.queryHTML = func(string, int) string { return resultHTML("✔ Erişilebilir", "✔ Erişilebilir", "success", evil) }
+		},
+		"form error":   func(site *fakeSite) { site.queryHTML = func(string, int) string { return formError } },
+		"content type": func(site *fakeSite) { site.queryType = evil },
+		"Gemini text":  func(site *fakeSite) { site.geminiStatus, site.geminiBody = http.StatusBadGateway, evil },
+		"Gemini JSON": func(site *fakeSite) {
+			site.geminiStatus = http.StatusBadGateway
+			site.geminiBody = `{"error":{"status":"\u001b[2J","message":"\u001b]52;c;ZWNobw==\u0007visible\ntext"}}`
+		},
+	}
+	for name, prepare := range tests {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			prepare(site)
+			useFakeSite(t, site)
+			runner := &batchRunner{cfg: testConfig(), progress: &BatchProgress{}}
+			stdout, stderr := captureOutput(t, func() {
+				html, failure := runner.attempt(t.Context(), "example.com", 0)
+				if failure == nil {
+					runner.recordResult(parseHTML(html, "example.com"), time.Second)
+				}
+			})
+			output := strings.ReplaceAll(stdout+stderr, "\n", "")
+			if i := strings.IndexFunc(output, unicode.IsControl); i >= 0 {
+				t.Errorf("output holds the control character %q:\n%q", output[i:i+2], output)
+			}
+			if !regexp.MustCompile(`visible +text`).MatchString(output) {
+				t.Errorf("output lost the visible text:\n%q", output)
+			}
+		})
 	}
 }
 
