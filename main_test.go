@@ -1040,7 +1040,8 @@ func TestLoadEnvFileAtEdgeCases(t *testing.T) {
 
 const (
 	unknownHTML    = `<html><body>beklenmeyen yanıt</body></html>`
-	geminiOK       = `{"candidates":[{"content":{"parts":[{"text":"AB12cd"}]},"finishReason":"STOP"}]}`
+	fakeCode       = "AB12cd"
+	geminiOK       = `{"candidates":[{"content":{"parts":[{"text":"` + fakeCode + `"}]},"finishReason":"STOP"}]}`
 	geminiAuthBody = `{"error":{"code":401,"message":"bad key","status":"UNAUTHENTICATED"}}`
 	// geminiInvalidKeyBody has the form of the real answer to an invalid key.
 	geminiInvalidKeyBody = `{"error":{"code":400,"message":"API key not valid.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}`
@@ -1097,6 +1098,8 @@ type fakeSite struct {
 	captchaCookies []string
 	geminiAPIKey   string
 	geminiPath     string
+	geminiRequest  []byte   // body of the last Gemini request
+	userAgents     []string // of every request to the site
 }
 
 func newFakeSite() *fakeSite {
@@ -1126,6 +1129,7 @@ func (f *fakeSite) respond(req *http.Request) (*http.Response, error) {
 	if req.URL.Host == "generativelanguage.googleapis.com" {
 		return f.gemini(req)
 	}
+	f.userAgents = append(f.userAgents, req.Header.Get("User-Agent"))
 	switch req.URL.Path {
 	case QueryPath:
 		if req.Method == http.MethodPost {
@@ -1143,10 +1147,12 @@ func (f *fakeSite) respond(req *http.Request) (*http.Response, error) {
 }
 
 func (f *fakeSite) gemini(req *http.Request) (*http.Response, error) {
-	if err := req.Body.Close(); err != nil {
+	body, err := io.ReadAll(req.Body)
+	if err := errors.Join(err, req.Body.Close()); err != nil {
 		return nil, err
 	}
 	f.geminiCalls++
+	f.geminiRequest = body
 	f.geminiAPIKey = req.Header.Get("x-goog-api-key")
 	f.geminiPath = req.URL.Path
 	resp := fakeResponse(req, f.geminiStatus, f.geminiHeader, f.geminiBody)
@@ -1214,7 +1220,22 @@ func (f *fakeSite) query(req *http.Request) (*http.Response, error) {
 	if form.Get("csrf_token") != fakeToken {
 		return fakeResponse(req, http.StatusOK, header, badTokenHTML), nil
 	}
+	// The site finds the right code of a CAPTCHA through the session cookies
+	if form.Get("security_code") != fakeCode || !hasCookies(req, "PHPSESSID=sess1", "captcha=c1") {
+		return fakeResponse(req, http.StatusOK, header, wrongCodeHTML), nil
+	}
 	return fakeResponse(req, http.StatusOK, header, f.queryHTML(domain, len(f.queries))), nil
+}
+
+// hasCookies reports whether the request holds each name=value pair.
+func hasCookies(req *http.Request, pairs ...string) bool {
+	for _, pair := range pairs {
+		name, value, _ := strings.Cut(pair, "=")
+		if cookie, err := req.Cookie(name); err != nil || cookie.Value != value {
+			return false
+		}
+	}
+	return true
 }
 
 func fakeResponse(req *http.Request, status int, header http.Header, body string) *http.Response {
@@ -1958,6 +1979,51 @@ func TestGetCaptchaSession(t *testing.T) {
 				t.Fatalf("result = %+v, want session and CAPTCHA cookies and the image bytes", res)
 			}
 		})
+	}
+}
+
+func TestRequestsCarryImageAndSettings(t *testing.T) {
+	isolate(t)
+	t.Setenv("USER_AGENT", "test-agent/1.0")
+	t.Setenv("GEMINI_MAX_TOKENS", "77")
+	site := newFakeSite()
+	useFakeSite(t, site)
+	if code, stdout, _ := runCLI(t, "--json", "example.com"); code != ExitSuccess {
+		t.Fatalf("exit code = %d, want %d:\n%s", code, ExitSuccess, stdout)
+	}
+
+	if got := strings.Join(site.userAgents, ","); got != "test-agent/1.0,test-agent/1.0,test-agent/1.0" {
+		t.Errorf("User-Agent of the site requests = %q, want the configured one on all three", got)
+	}
+	var sent struct {
+		Contents []struct {
+			Parts []struct {
+				Text       string `json:"text"`
+				InlineData struct {
+					MimeType string `json:"mime_type"`
+					Data     []byte `json:"data"` // base64 in JSON
+				} `json:"inline_data"`
+			} `json:"parts"`
+		} `json:"contents"`
+		GenerationConfig struct {
+			MaxOutputTokens int `json:"maxOutputTokens"`
+		} `json:"generationConfig"`
+	}
+	if err := json.Unmarshal(site.geminiRequest, &sent); err != nil {
+		t.Fatalf("decode the Gemini request: %v", err)
+	}
+	if len(sent.Contents) != 1 || len(sent.Contents[0].Parts) != 2 {
+		t.Fatalf("Gemini request = %s, want one content with the prompt and the image", site.geminiRequest)
+	}
+	prompt, image := sent.Contents[0].Parts[0], sent.Contents[0].Parts[1].InlineData
+	if !strings.Contains(prompt.Text, "CAPTCHA") {
+		t.Errorf("prompt = %q, want the question about the CAPTCHA", prompt.Text)
+	}
+	if image.MimeType != "image/png" || string(image.Data) != fakePNG {
+		t.Errorf("image = %s %q, want the downloaded CAPTCHA", image.MimeType, image.Data)
+	}
+	if sent.GenerationConfig.MaxOutputTokens != 77 {
+		t.Errorf("maxOutputTokens = %d, want 77", sent.GenerationConfig.MaxOutputTokens)
 	}
 }
 
