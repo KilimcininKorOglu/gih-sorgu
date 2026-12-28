@@ -624,124 +624,154 @@ func (m TUIModel) Init() tea.Cmd {
 
 // Update implements tea.Model
 func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var cmd tea.Cmd
-
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
-		// Reset tab cycle on any key except tab itself
-		if msg.String() != "tab" {
-			m.tabIndex = -1
+		next, cmd, handled := m.handleKey(msg.String())
+		if handled {
+			return next, cmd
 		}
-
-		switch msg.String() {
-		case "esc":
-			if m.state == stateResult || m.state == stateError || m.state == stateQuerying {
-				// Go back to input (cancel in-progress query if querying)
-				m.state = stateInput
-				m.currentQuery = ""
-				m.textInput.SetValue("")
-				m.textInput.Focus()
-				return m, textinput.Blink
-			}
-			m.quitting = true
-			return m, tea.Quit
-
-		case "ctrl+c":
-			m.quitting = true
-			return m, tea.Quit
-
-		case "enter":
-			if m.state == stateInput && m.textInput.Value() != "" {
-				domain := strings.TrimSpace(m.textInput.Value())
-				if err := validateDomain(domain); err != nil {
-					m.errorMsg = "Geçersiz domain: " + err.Error()
-					m.state = stateError
-				} else {
-					m.currentQuery = domain
-					m.state = stateQuerying
-					m.textInput.Blur()
-					return m, m.queryDomain(domain)
-				}
-				return m, nil
-			}
-			if m.state == stateResult || m.state == stateError {
-				// Go back to input
-				m.state = stateInput
-				m.textInput.SetValue("")
-				m.textInput.Focus()
-				return m, textinput.Blink
-			}
-
-		case "tab":
-			// Cycle through history (newest to oldest)
-			if m.state == stateInput && len(m.history) > 0 {
-				m.tabIndex++
-				if m.tabIndex >= len(m.history) {
-					m.tabIndex = 0
-				}
-				// Pick from end (newest first)
-				histIdx := len(m.history) - 1 - m.tabIndex
-				m.textInput.SetValue(m.history[histIdx].Domain)
-				m.textInput.CursorEnd()
-			}
-
-		case "up", "k":
-			// Scroll history up (show older items)
-			if m.state == stateInput && len(m.history) > m.getVisibleHistoryCount() {
-				maxOffset := len(m.history) - m.getVisibleHistoryCount()
-				if m.historyOffset < maxOffset {
-					m.historyOffset++
-				}
-			}
-
-		case "down", "j":
-			// Scroll history down (show newer items)
-			if m.state == stateInput && m.historyOffset > 0 {
-				m.historyOffset--
-			}
-		}
+		m = next
 
 	case tea.WindowSizeMsg:
 		m.height = msg.Height
 
 	case QueryMsg:
-		// Ignore results from a cancelled query, also when a new query started
-		if m.currentQuery == "" || msg.Domain != m.currentQuery {
-			return m, nil
-		}
-
-		if msg.Error != nil {
-			m.errorMsg = msg.Error.Error()
-			m.state = stateError
-			m.history = upsertHistory(m.history, HistoryItem{
-				Domain:    m.currentQuery,
-				Error:     m.errorMsg,
-				Timestamp: time.Now(),
-			})
-		} else {
-			m.result = msg.Result
-			m.duration = msg.Duration
-			m.state = stateResult
-			m.history = upsertHistory(m.history, HistoryItem{
-				Domain:    m.currentQuery,
-				Result:    msg.Result,
-				duration:  msg.Duration,
-				Timestamp: time.Now(),
-			})
-		}
-		// Save history to file
-		if err := saveHistory(m.history); err != nil {
-			fmt.Fprintf(os.Stderr, "geçmiş kaydedilemedi: %s\n", err)
-		}
-		return m, nil
+		return m.handleQueryMsg(msg), nil
 	}
 
 	// Update text input
+	var cmd tea.Cmd
 	if m.state == stateInput {
 		m.textInput, cmd = m.textInput.Update(msg)
 	}
 
 	return m, cmd
+}
+
+// handleKey applies a key press. A key that is not handled also goes to the
+// text input, so history keys such as k and j stay typeable.
+func (m TUIModel) handleKey(key string) (next TUIModel, cmd tea.Cmd, handled bool) {
+	// Reset tab cycle on any key except tab itself
+	if key != "tab" {
+		m.tabIndex = -1
+	}
+
+	switch key {
+	case "esc":
+		next, cmd = m.handleEsc()
+		return next, cmd, true
+	case "ctrl+c":
+		m.quitting = true
+		return m, tea.Quit, true
+	case "enter":
+		return m.handleEnter()
+	case "tab":
+		return m.selectNextHistory(), nil, false
+	case "up", "k":
+		return m.scrollHistory(1), nil, false
+	case "down", "j":
+		return m.scrollHistory(-1), nil, false
+	}
+	return m, nil, false
+}
+
+// scrollHistory moves the history window by step: 1 shows older items, -1
+// newer ones. The offset can be above the limit after the window grew, so the
+// limit holds only for a step to older items.
+func (m TUIModel) scrollHistory(step int) TUIModel {
+	offset := m.historyOffset + step
+	if m.state != stateInput || offset < 0 {
+		return m
+	}
+	if step > 0 && offset > len(m.history)-m.getVisibleHistoryCount() {
+		return m
+	}
+	m.historyOffset = offset
+	return m
+}
+
+// handleEsc quits from the input screen. On every other screen it goes back to
+// the input and cancels a query in progress.
+func (m TUIModel) handleEsc() (TUIModel, tea.Cmd) {
+	if m.state == stateInput {
+		m.quitting = true
+		return m, tea.Quit
+	}
+	m.currentQuery = ""
+	return m.showInput()
+}
+
+// handleEnter starts a query from the input screen and leaves the result and
+// error screens.
+func (m TUIModel) handleEnter() (next TUIModel, cmd tea.Cmd, handled bool) {
+	switch {
+	case m.state == stateInput && m.textInput.Value() != "":
+		next, cmd = m.startQuery(strings.TrimSpace(m.textInput.Value()))
+		return next, cmd, true
+	case m.state == stateResult || m.state == stateError:
+		next, cmd = m.showInput()
+		return next, cmd, true
+	}
+	return m, nil, false
+}
+
+// showInput goes back to an empty input screen.
+func (m TUIModel) showInput() (TUIModel, tea.Cmd) {
+	m.state = stateInput
+	m.textInput.SetValue("")
+	m.textInput.Focus()
+	return m, textinput.Blink
+}
+
+// startQuery queries a valid domain and shows an error for an invalid one.
+func (m TUIModel) startQuery(domain string) (TUIModel, tea.Cmd) {
+	if err := validateDomain(domain); err != nil {
+		m.errorMsg = "Geçersiz domain: " + err.Error()
+		m.state = stateError
+		return m, nil
+	}
+	m.currentQuery = domain
+	m.state = stateQuerying
+	m.textInput.Blur()
+	return m, m.queryDomain(domain)
+}
+
+// selectNextHistory puts the next history domain, newest first, in the input.
+func (m TUIModel) selectNextHistory() TUIModel {
+	if m.state != stateInput || len(m.history) == 0 {
+		return m
+	}
+	m.tabIndex = (m.tabIndex + 1) % len(m.history)
+	m.textInput.SetValue(m.history[len(m.history)-1-m.tabIndex].Domain)
+	m.textInput.CursorEnd()
+	return m
+}
+
+// handleQueryMsg shows a finished query and records it in the history.
+func (m TUIModel) handleQueryMsg(msg QueryMsg) TUIModel {
+	// Ignore results from a cancelled query, also when a new query started
+	if m.currentQuery == "" || msg.Domain != m.currentQuery {
+		return m
+	}
+
+	item := HistoryItem{Domain: m.currentQuery, Timestamp: time.Now()}
+	if msg.Error != nil {
+		m.errorMsg = msg.Error.Error()
+		m.state = stateError
+		item.Error = m.errorMsg
+	} else {
+		m.result = msg.Result
+		m.duration = msg.Duration
+		m.state = stateResult
+		item.Result = msg.Result
+		item.duration = msg.Duration
+	}
+	m.history = upsertHistory(m.history, item)
+
+	if err := saveHistory(m.history); err != nil {
+		fmt.Fprintf(os.Stderr, "geçmiş kaydedilemedi: %s\n", err)
+	}
+	return m
 }
 
 // queryDomain performs the domain query asynchronously

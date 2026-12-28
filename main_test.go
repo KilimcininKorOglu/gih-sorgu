@@ -1469,6 +1469,15 @@ func TestTUIScrollHistory(t *testing.T) {
 	if m.historyOffset != 0 {
 		t.Fatalf("offset after scrolling down = %d, want 0", m.historyOffset)
 	}
+
+	// A taller window lowers the limit, so the offset can be above it.
+	m, _ = press(t, m, tea.WindowSizeMsg{Height: 10})
+	oldest := len(domains) - m.getVisibleHistoryCount()
+	m.historyOffset = oldest
+	m, _ = press(t, m, tea.WindowSizeMsg{Height: 50}, keyMsg(tea.KeyDown))
+	if m.historyOffset != oldest-1 {
+		t.Fatalf("offset after growing and scrolling down = %d, want %d", m.historyOffset, oldest-1)
+	}
 	m, _ = press(t, m, runeMsg("k"))
 	if m.textInput.Value() != "k" {
 		t.Fatalf("input = %q, want the typed letter k", m.textInput.Value())
