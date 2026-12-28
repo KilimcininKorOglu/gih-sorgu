@@ -79,7 +79,7 @@ GEMINI_API_KEY=your_api_key_here
 | `USER_AGENT`        | -       | Firefox UA         | HTTP isteklerinde User-Agent              |
 | `RATE_LIMIT_DELAY`  | -       | `500`              | Sorgular arası bekleme (ms, en çok 10000) |
 
-`RATE_LIMIT_DELAY` için `0` ya da sayı olmayan bir değer verilirse varsayılan 500 ms kullanılır. `.env` satırlarındaki `export ` öneki desteklenir. Hatalı satırlar için stderr'e uyarı yazılır.
+`RATE_LIMIT_DELAY` için `0` verilirse sorgular arasında beklenmez. Sayı olmayan bir değer verilirse varsayılan 500 ms kullanılır. `.env` satırlarındaki `export ` öneki desteklenir. Hatalı satırlar için stderr'e uyarı yazılır.
 
 ## Kullanım
 

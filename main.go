@@ -1250,14 +1250,10 @@ func loadConfig() (*Config, error) {
 		cfg.GeminiMaxTokens = DefaultMaxTokens
 	}
 
-	// Parse RATE_LIMIT_DELAY
-	if rateLimit := os.Getenv("RATE_LIMIT_DELAY"); rateLimit != "" {
-		if val, err := strconv.Atoi(rateLimit); err == nil {
-			cfg.RateLimitDelay = clamp(val, 0, MaxRateLimit)
-		}
-	}
-	if cfg.RateLimitDelay == 0 {
-		cfg.RateLimitDelay = DefaultRateLimitDelay
+	// Parse RATE_LIMIT_DELAY; 0 turns the delay off
+	cfg.RateLimitDelay = DefaultRateLimitDelay
+	if val, err := strconv.Atoi(os.Getenv("RATE_LIMIT_DELAY")); err == nil {
+		cfg.RateLimitDelay = clamp(val, 0, MaxRateLimit)
 	}
 
 	// Validation
@@ -2116,7 +2112,7 @@ Ortam Değişkenleri (.env dosyası veya sistem ortamı):
   GEMINI_API_KEY      Google Gemini API anahtarı (ZORUNLU)
   GEMINI_MODEL        Gemini model adı (varsayılan: gemini-2.5-flash)
   GEMINI_MAX_TOKENS   Maksimum token sayısı (varsayılan: 256)
-  RATE_LIMIT_DELAY    Sorgular arası bekleme ms (varsayılan: 500)
+  RATE_LIMIT_DELAY    Sorgular arası bekleme ms (varsayılan: 500, 0: bekleme yok)
   USER_AGENT          HTTP istekleri için User-Agent (varsayılan: Firefox)
 
 .env Dosyası Örneği:

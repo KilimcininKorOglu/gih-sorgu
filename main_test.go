@@ -1301,6 +1301,33 @@ func TestSolveCaptchaWithGeminiReportsBodyReadError(t *testing.T) {
 	}
 }
 
+func TestLoadConfigRateLimitDelay(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  int
+	}{
+		{name: "unset", value: "", want: 500},
+		{name: "zero turns the delay off", value: "0", want: 0},
+		{name: "in range", value: "250", want: 250},
+		{name: "above the maximum", value: "99999", want: 10000},
+		{name: "not a number", value: "abc", want: 500},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			t.Setenv("RATE_LIMIT_DELAY", tt.value)
+			cfg, err := loadConfig()
+			if err != nil {
+				t.Fatalf("loadConfig: %v", err)
+			}
+			if cfg.RateLimitDelay != tt.want {
+				t.Fatalf("RateLimitDelay = %d, want %d", cfg.RateLimitDelay, tt.want)
+			}
+		})
+	}
+}
+
 func TestResponseBodyCloseErrorsAreReported(t *testing.T) {
 	isolate(t)
 	site := newFakeSite()
