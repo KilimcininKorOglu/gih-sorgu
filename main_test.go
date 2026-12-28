@@ -1676,6 +1676,30 @@ func TestRunStopsBatchAfterFiveGeminiFailures(t *testing.T) {
 	assertJSONErrors(t, stdout, append(codes, "BATCH_STOPPED")...)
 }
 
+// A wait of up to 30 seconds without a word looks like a hang.
+func TestRetryMessageNamesTheWait(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	useFakeSite(t, site)
+	runner := &batchRunner{cfg: testConfig(), progress: &BatchProgress{}}
+	attempt := func() (failure *attemptFailure) {
+		captureOutput(t, func() { _, failure = runner.attempt(t.Context(), "example.com", 0) })
+		if failure == nil {
+			t.Fatal("attempt succeeded, want a failure")
+		}
+		return failure
+	}
+
+	site.geminiStatus, site.geminiHeader = http.StatusTooManyRequests, http.Header{"Retry-After": {"6"}}
+	if failure := attempt(); failure.delay != 6*time.Second || !strings.Contains(failure.retryLog, "6.00s sonra") {
+		t.Errorf("delay = %s with the message %q, want both to say 6 seconds", failure.delay, failure.retryLog)
+	}
+	site.captchaStatus = http.StatusServiceUnavailable
+	if failure := attempt(); !strings.Contains(failure.retryLog, formatDuration(failure.delay)+" sonra") {
+		t.Errorf("message = %q, want the wait of %s in it", failure.retryLog, failure.delay)
+	}
+}
+
 func TestOnlyGeminiFailuresInARowStopTheBatch(t *testing.T) {
 	isolate(t)
 	geminiDown := &GeminiStageError{Inner: errors.New("HTTP 503")}
