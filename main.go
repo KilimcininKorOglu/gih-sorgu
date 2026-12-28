@@ -63,6 +63,7 @@ const (
 	ExitConfigError  = 3
 	ExitNetworkError = 4
 	ExitAPIError     = 5
+	ExitInterrupted  = 130 // 128 + SIGINT, the shell convention
 )
 
 // Error codes for machine-readable JSON error output
@@ -74,6 +75,7 @@ const (
 	ErrorCodeAPIAuthError      = "API_AUTH_ERROR"
 	ErrorCodeCaptchaSolveError = "CAPTCHA_SOLVE_ERROR"
 	ErrorCodeGeneralError      = "GENERAL_ERROR"
+	ErrorCodeInterrupted       = "INTERRUPTED"
 )
 
 // Default values
@@ -567,8 +569,22 @@ type attemptFailure struct {
 	retryLog  string        // logged before the wait when not empty
 }
 
+// waitFor waits for the delay. It returns the context error at once when ctx is
+// cancelled.
+func waitFor(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return ctx.Err()
+	}
+}
+
 // queryWithRetries runs attempt up to MaxRetries times and returns the HTML of
-// the first success, or the error of the last attempt.
+// the first success, or the error of the last attempt. A cancelled ctx ends it
+// at once with the context error.
 func queryWithRetries(ctx context.Context, attempt func(ctx context.Context, retry int) (string, *attemptFailure)) (string, error) {
 	var lastErr error
 	for retry := range MaxRetries {
@@ -576,15 +592,18 @@ func queryWithRetries(ctx context.Context, attempt func(ctx context.Context, ret
 		if failure == nil {
 			return html, nil
 		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		lastErr = failure.err
-		if failure.permanent {
+		if failure.permanent || retry == MaxRetries-1 {
 			break
 		}
-		if retry < MaxRetries-1 {
-			if failure.retryLog != "" {
-				logln(failure.retryLog)
-			}
-			time.Sleep(failure.delay)
+		if failure.retryLog != "" {
+			logln(failure.retryLog)
+		}
+		if err := waitFor(ctx, failure.delay); err != nil {
+			return "", err
 		}
 	}
 	return "", lastErr
@@ -610,6 +629,7 @@ type TUIModel struct {
 	state         TUIState
 	config        *Config
 	currentQuery  string
+	cancelQuery   context.CancelFunc // stops the running query; nil before the first one
 	result        *QueryResult
 	duration      time.Duration
 	errorMsg      string
@@ -709,6 +729,7 @@ func (m TUIModel) handleKey(key string) (next TUIModel, cmd tea.Cmd, handled boo
 		next, cmd = m.handleEsc()
 		return next, cmd, true
 	case "ctrl+c":
+		m.stopQuery()
 		m.quitting = true
 		return m, tea.Quit, true
 	case "enter":
@@ -745,8 +766,16 @@ func (m TUIModel) handleEsc() (TUIModel, tea.Cmd) {
 		m.quitting = true
 		return m, tea.Quit
 	}
+	m.stopQuery()
 	m.currentQuery = ""
 	return m.showInput()
+}
+
+// stopQuery cancels the requests of the last query.
+func (m TUIModel) stopQuery() {
+	if m.cancelQuery != nil {
+		m.cancelQuery()
+	}
 }
 
 // handleEnter starts a query from the input screen and leaves the result and
@@ -781,7 +810,10 @@ func (m TUIModel) startQuery(domain string) (TUIModel, tea.Cmd) {
 	m.currentQuery = domain
 	m.state = stateQuerying
 	m.textInput.Blur()
-	return m, m.queryDomain(context.Background(), domain)
+	m.stopQuery()
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelQuery = cancel
+	return m, m.queryDomain(ctx, domain)
 }
 
 // selectNextHistory puts the next history domain, newest first, in the input.
@@ -2326,10 +2358,13 @@ func runQueries(args *CLIArgs) int {
 	// Setup signal handling for graceful shutdown
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The first signal restores the default handling, so a second one kills
+	// the program
+	context.AfterFunc(ctx, stop)
 
 	runner := &batchRunner{cfg: cfg, progressFile: progressFile, progress: progress}
 	if !runner.runAll(ctx, validDomains) {
-		return ExitSuccess
+		return ExitInterrupted
 	}
 	if !jsonOutputMode && len(validDomains) > 1 {
 		printSummary(runner.results, len(validDomains))
@@ -2469,39 +2504,52 @@ type batchRunner struct {
 }
 
 // runAll queries the domains in order. It returns false when ctx was cancelled
-// before the last domain started.
+// before the last domain was done.
 func (b *batchRunner) runAll(ctx context.Context, domains []string) bool {
+	var delay time.Duration // no wait before the first domain
 	for i, domain := range domains {
-		if ctx.Err() != nil {
-			if !jsonOutputMode {
-				fmt.Fprintf(os.Stderr, "\n⚠️ İptal edildi. %d/%d site tamamlandı.\n", i, len(domains))
-			}
+		if waitFor(ctx, delay) != nil {
+			reportInterrupted(i, len(domains))
 			return false
 		}
+		delay = time.Duration(b.cfg.RateLimitDelay) * time.Millisecond
 
 		if len(domains) > 1 {
 			log("\n[%d/%d] %s\n", i+1, len(domains), domain)
 		}
-		if !b.queryDomain(context.Background(), domain) {
+		if !b.queryDomain(ctx, domain) {
+			if ctx.Err() != nil {
+				reportInterrupted(i, len(domains))
+				return false
+			}
 			return true
-		}
-
-		// Rate limiting
-		if i < len(domains)-1 && b.cfg.RateLimitDelay > 0 {
-			time.Sleep(time.Duration(b.cfg.RateLimitDelay) * time.Millisecond)
 		}
 	}
 	return true
 }
 
+// reportInterrupted tells how many domains were done before the cancellation.
+func reportInterrupted(done, total int) {
+	message := fmt.Sprintf("İptal edildi. %d/%d site tamamlandı.", done, total)
+	if jsonOutputMode {
+		outputJSONError(nil, message, ErrorCodeInterrupted)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\n⚠️ %s\n", message)
+}
+
 // queryDomain queries one domain and reports the outcome. It returns false when
-// the batch must stop.
+// the batch must stop. A cancelled query has no outcome, so it stays open for
+// --resume.
 func (b *batchRunner) queryDomain(ctx context.Context, domain string) bool {
 	startTime := time.Now()
 	html, err := queryWithRetries(ctx, func(ctx context.Context, retry int) (string, *attemptFailure) {
 		return b.attempt(ctx, domain, retry)
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			return false
+		}
 		return b.recordFailure(domain, err)
 	}
 	queryDuration := time.Since(startTime)
@@ -2509,12 +2557,19 @@ func (b *batchRunner) queryDomain(ctx context.Context, domain string) bool {
 	return true
 }
 
+// printAttemptError prints the error of an attempt, unless the user cancelled it.
+func printAttemptError(ctx context.Context, label string, err error) {
+	if ctx.Err() == nil {
+		fmt.Fprintf(os.Stderr, "❌ %s: %s\n", label, err)
+	}
+}
+
 // attempt runs one CAPTCHA, solve and query round. A Gemini failure keeps the
 // session; every other failure drops it.
 func (b *batchRunner) attempt(ctx context.Context, domain string, retry int) (string, *attemptFailure) {
 	captchaResult, err := getCaptcha(ctx, b.cfg, b.session)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "❌ CAPTCHA hatası: %s\n", err)
+		printAttemptError(ctx, "CAPTCHA hatası", err)
 		b.session = nil
 		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry), retryLog: "🔄 Yeniden deneniyor..."}
 	}
@@ -2522,7 +2577,7 @@ func (b *batchRunner) attempt(ctx context.Context, domain string, retry int) (st
 
 	captchaCode, err := solveCaptchaWithGemini(ctx, captchaResult.ImageBuffer, b.cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "❌ CAPTCHA çözülemedi: %s\n", err)
+		printAttemptError(ctx, "CAPTCHA çözülemedi", err)
 		return "", &attemptFailure{
 			err:       err,
 			permanent: isPermanentError(err),
@@ -2533,7 +2588,7 @@ func (b *batchRunner) attempt(ctx context.Context, domain string, retry int) (st
 
 	html, err := sorgulaSite(ctx, domain, captchaCode, b.session, b.cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "❌ Sorgu hatası: %s\n", err)
+		printAttemptError(ctx, "Sorgu hatası", err)
 		b.session = nil
 		return "", &attemptFailure{err: err, delay: calculateRetryDelay(retry), retryLog: "🔄 Yeniden deneniyor..."}
 	}

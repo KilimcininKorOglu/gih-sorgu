@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -635,6 +636,7 @@ type fakeSite struct {
 	geminiReadErr error
 	closeErr      error // returned when a response body is closed
 	queryHTML     func(domain string, call int) string
+	onQuery       func(ctx context.Context, domain string) error // runs before the answer
 
 	sessionCalls   int
 	geminiCalls    int
@@ -750,6 +752,11 @@ func (f *fakeSite) query(req *http.Request) (*http.Response, error) {
 	}
 	domain := form.Get("domain_name")
 	f.queries = append(f.queries, domain)
+	if f.onQuery != nil {
+		if err := f.onQuery(req.Context(), domain); err != nil {
+			return nil, err
+		}
+	}
 	header := http.Header{"Content-Type": {"text/html; charset=UTF-8"}}
 	if form.Get("csrf_token") != fakeToken {
 		return fakeResponse(req, http.StatusOK, header, badTokenHTML), nil
@@ -1200,6 +1207,141 @@ func TestRunResumeWarnsAboutCorruptProgress(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "gih-sorgu-progress.json") {
 		t.Errorf("stderr = %q, want a warning that names the corrupt file", stderr)
+	}
+}
+
+// waitForCancel blocks like a slow server until the request is cancelled.
+func waitForCancel(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(3 * time.Second):
+		return errors.New("the request was not cancelled")
+	}
+}
+
+// interruptOn returns an onQuery hook that sends Ctrl+C to the program while
+// the query of domain runs.
+func interruptOn(domain string) func(context.Context, string) error {
+	return func(ctx context.Context, queried string) error {
+		if queried != domain {
+			return nil
+		}
+		self, err := os.FindProcess(os.Getpid())
+		if err != nil {
+			return err
+		}
+		if err := self.Signal(os.Interrupt); err != nil {
+			return err
+		}
+		return waitForCancel(ctx)
+	}
+}
+
+func TestRunInterruptStopsRunningQuery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot send an interrupt to the own process")
+	}
+	isolate(t)
+	site := newFakeSite()
+	site.onQuery = interruptOn("example.org")
+	useFakeSite(t, site)
+
+	code, stdout, stderr := runCLI(t, "--json", "example.com", "example.org", "example.net")
+	if code != 130 {
+		t.Errorf("exit code = %d, want 130", code)
+	}
+	if got := strings.Join(site.queries, ","); got != "example.com,example.org" {
+		t.Errorf("queries = %q, want no retry and no further domain", got)
+	}
+	if strings.Contains(stderr, "❌") {
+		t.Errorf("stderr = %q, want no error for the interrupted domain", stderr)
+	}
+	objects := decodeJSONStream(t, stdout)
+	if len(objects) != 2 || objects[1]["errorCode"] != "INTERRUPTED" || objects[1]["domain"] != nil {
+		t.Errorf("stdout objects = %v, want one result and one INTERRUPTED error without a domain", objects)
+	}
+
+	site.onQuery, site.queries = nil, nil
+	runCLI(t, "--json", "--resume", "example.com", "example.org", "example.net")
+	if got := strings.Join(site.queries, ","); got != "example.org,example.net" {
+		t.Errorf("resume queried %q, want the interrupted domain again", got)
+	}
+}
+
+func TestRunInterruptOfSingleQuery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot send an interrupt to the own process")
+	}
+	isolate(t)
+	site := newFakeSite()
+	site.onQuery = interruptOn("example.com")
+	useFakeSite(t, site)
+
+	code, stdout, stderr := runCLI(t, "example.com")
+	if code != 130 || len(site.queries) != 1 {
+		t.Errorf("exit code = %d, queries = %v; want 130 after one query", code, site.queries)
+	}
+	if stdout != "" && strings.Contains(stdout, "ERİŞİLEBİLİR") {
+		t.Errorf("stdout = %q, want no result", stdout)
+	}
+	if !strings.Contains(stderr+stdout, "İptal edildi") {
+		t.Errorf("stderr = %q, want a cancellation message", stderr)
+	}
+}
+
+func TestCancelEndsWaitBetweenAttempts(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	calls := 0
+	_, err := queryWithRetries(ctx, func(context.Context, int) (string, *attemptFailure) {
+		calls++
+		cancel()
+		return "", &attemptFailure{err: errors.New("boom"), delay: time.Second}
+	})
+	if calls != 1 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("calls = %d, err = %v; want one attempt and context.Canceled", calls, err)
+	}
+}
+
+func TestCancelEndsWaitBetweenDomains(t *testing.T) {
+	isolate(t)
+	useFakeSite(t, newFakeSite())
+	cfg := testConfig()
+	cfg.RateLimitDelay = 3000
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	runner := &batchRunner{cfg: cfg, progress: &BatchProgress{}}
+
+	start := time.Now()
+	captureOutput(t, func() { runner.runAll(ctx, []string{"example.com", "example.org"}) })
+	if elapsed := time.Since(start); elapsed > 2*time.Second || len(runner.results) != 1 {
+		t.Fatalf("elapsed = %s, results = %d; want an immediate stop after one result", elapsed, len(runner.results))
+	}
+}
+
+func TestTUIEscCancelsRunningRequest(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	started := make(chan struct{}, MaxRetries)
+	site.onQuery = func(ctx context.Context, _ string) error {
+		started <- struct{}{}
+		return waitForCancel(ctx)
+	}
+	useFakeSite(t, site)
+	m := newTestModel()
+	m.textInput.SetValue("example.com")
+	m, cmd := press(t, m, keyMsg(tea.KeyEnter))
+
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	<-started
+	m, _ = press(t, m, keyMsg(tea.KeyEsc))
+	msg, ok := (<-done).(QueryMsg)
+	if !ok || !errors.Is(msg.Error, context.Canceled) {
+		t.Fatalf("message = %+v, want a cancelled query", msg)
+	}
+	if len(site.queries) != 1 || m.state != stateInput {
+		t.Fatalf("queries = %v, state = %v; want no retry and the input screen", site.queries, m.state)
 	}
 }
 
