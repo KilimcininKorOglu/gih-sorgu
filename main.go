@@ -1893,21 +1893,29 @@ func classifyError(err error) string {
 	}
 
 	// Network or transport failures
-	if strings.Contains(errStr, "sorgu başarısız") ||
-		strings.Contains(errStr, "CAPTCHA indirme başarısız") ||
-		strings.Contains(errStr, "oturum isteği başarısız") ||
-		strings.Contains(errStr, "oturum başarısız") ||
-		strings.Contains(errStr, "zaman aşımına uğradı") ||
-		strings.Contains(errStr, "sunucuya ulaşılamıyor") ||
-		strings.Contains(errStr, "sunucu bağlantıyı reddetti") ||
-		strings.Contains(errStr, "bağlantı sıfırlandı") ||
-		strings.Contains(errStr, "internet bağlantınızı") ||
-		strings.Contains(errStr, "geçersiz CAPTCHA yanıtı") ||
-		strings.Contains(errStr, "WAF tarafından engellendi") {
-		return ErrorCodeNetworkError
+	for _, text := range networkErrorTexts {
+		if strings.Contains(errStr, text) {
+			return ErrorCodeNetworkError
+		}
 	}
 
 	return ErrorCodeGeneralError
+}
+
+// networkErrorTexts are the error message parts that mark a network or
+// transport failure in classifyError.
+var networkErrorTexts = []string{
+	"sorgu başarısız",
+	"CAPTCHA indirme başarısız",
+	"oturum isteği başarısız",
+	"oturum başarısız",
+	"zaman aşımına uğradı",
+	"sunucuya ulaşılamıyor",
+	"sunucu bağlantıyı reddetti",
+	"bağlantı sıfırlandı",
+	"internet bağlantınızı",
+	"geçersiz CAPTCHA yanıtı",
+	"WAF tarafından engellendi",
 }
 
 // outputJSONError outputs error in JSON format
