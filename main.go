@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -1553,6 +1554,21 @@ func drainAndClose(body io.ReadCloser, err error) error {
 	return joinNew(err, drainErr, body.Close())
 }
 
+// newDeflateReader reads a "deflate" body. The HTTP standard means the zlib
+// format, but some servers send raw deflate data without the zlib header.
+func newDeflateReader(body io.Reader) (io.ReadCloser, error) {
+	buffered := bufio.NewReader(body)
+	header, err := buffered.Peek(2)
+	if err != nil {
+		return nil, fmt.Errorf("deflate yanıtı okunamadı: %w", err)
+	}
+	// RFC 1950: compression method 8 and a header that is a multiple of 31
+	if header[0]&0x0f == 8 && (int(header[0])<<8|int(header[1]))%31 == 0 {
+		return zlib.NewReader(buffered)
+	}
+	return flate.NewReader(buffered), nil
+}
+
 // decompressResponse reads body and decompresses it based on encoding. The
 // caller closes body.
 func decompressResponse(body io.Reader, encoding string) (data []byte, err error) {
@@ -1565,7 +1581,10 @@ func decompressResponse(body io.Reader, encoding string) (data []byte, err error
 		defer func() { err = joinNew(err, reader.Close()) }()
 		return io.ReadAll(io.LimitReader(reader, MaxHTMLBodySize))
 	case "deflate":
-		reader := flate.NewReader(io.LimitReader(body, MaxHTMLBodySize))
+		reader, err := newDeflateReader(io.LimitReader(body, MaxHTMLBodySize))
+		if err != nil {
+			return nil, err
+		}
 		defer func() { err = joinNew(err, reader.Close()) }()
 		return io.ReadAll(io.LimitReader(reader, MaxHTMLBodySize))
 	default:

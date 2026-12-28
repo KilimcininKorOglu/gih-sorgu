@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"encoding/json"
 	"errors"
@@ -418,6 +420,40 @@ func TestDecompressResponse(t *testing.T) {
 			t.Fatalf("got %q, want test data", string(got))
 		}
 	})
+}
+
+// RFC 9110 defines "deflate" as the zlib format, but some servers send raw
+// deflate data.
+func TestDecompressResponseReadsBothDeflateFormats(t *testing.T) {
+	writers := map[string]func(io.Writer) (io.WriteCloser, error){
+		"zlib": func(w io.Writer) (io.WriteCloser, error) { return zlib.NewWriter(w), nil },
+		"raw":  func(w io.Writer) (io.WriteCloser, error) { return flate.NewWriter(w, flate.BestSpeed) },
+	}
+	for name, newWriter := range writers {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			w, err := newWriter(&buf)
+			if err != nil {
+				t.Fatalf("new writer: %v", err)
+			}
+			if _, err := io.WriteString(w, blockedHTML); err != nil {
+				t.Fatalf("compress: %v", err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatalf("close writer: %v", err)
+			}
+			got, err := decompressResponse(&buf, "deflate")
+			if err != nil || string(got) != blockedHTML {
+				t.Fatalf("decompressResponse = %d bytes, error %v; want the original %d bytes", len(got), err, len(blockedHTML))
+			}
+		})
+	}
+
+	for name, body := range map[string]string{"empty": "", "one byte": "x", "garbage": "not compressed"} {
+		if got, err := decompressResponse(strings.NewReader(body), "deflate"); err == nil {
+			t.Errorf("%s body = %q without an error", name, got)
+		}
+	}
 }
 
 func TestOutputJSONError(t *testing.T) {
