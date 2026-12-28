@@ -45,6 +45,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/net/idna"
 )
 
@@ -1116,11 +1117,30 @@ func runTUI(cfg *Config, opts ...tea.ProgramOption) error {
 // INITIALIZATION
 // ============================================================================
 
+// proxyFromEnvironment returns the proxy that HTTP_PROXY, HTTPS_PROXY and
+// NO_PROXY name for the request, or nil. It reads them at each request, because
+// the .env file can set them after the start.
+func proxyFromEnvironment(req *http.Request) (*url.URL, error) {
+	return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
+}
+
+// plainProxyFromEnvironment is proxyFromEnvironment for insecureClient. Go uses
+// the TLS settings of a client also for the connection to an https:// proxy, so
+// such a proxy would run without a certificate check and is refused.
+func plainProxyFromEnvironment(req *http.Request) (*url.URL, error) {
+	proxy, err := proxyFromEnvironment(req)
+	if err == nil && proxy != nil && proxy.Scheme == "https" {
+		return nil, errors.New("https:// proxy desteklenmiyor, http:// ile başlayan bir proxy adresi kullanın")
+	}
+	return proxy, err
+}
+
 func init() {
 	// Secure HTTP client for Gemini API
 	secureClient = &http.Client{
 		Timeout: DefaultTimeout,
 		Transport: &http.Transport{
+			Proxy:                 proxyFromEnvironment,
 			DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: 10 * time.Second,
@@ -1142,6 +1162,7 @@ func init() {
 	insecureClient = &http.Client{
 		Timeout: DefaultTimeout,
 		Transport: &http.Transport{
+			Proxy:                 plainProxyFromEnvironment,
 			DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: 10 * time.Second,
@@ -2331,6 +2352,8 @@ Ortam Değişkenleri (.env dosyası veya sistem ortamı):
   GEMINI_MAX_TOKENS   Maksimum token sayısı (varsayılan: 256)
   RATE_LIMIT_DELAY    Sorgular arası bekleme ms (varsayılan: 500, 0: bekleme yok)
   USER_AGENT          HTTP istekleri için User-Agent (varsayılan: Firefox)
+  HTTPS_PROXY         Proxy adresi, http:// ile başlamalı (varsayılan: yok)
+  NO_PROXY            Proxy kullanılmayacak adresler, virgülle ayrılır
 
 .env Dosyası Örneği:
   GEMINI_API_KEY=AIzaSy...your_api_key_here

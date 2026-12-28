@@ -6,11 +6,15 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	stdlog "log"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -546,6 +550,141 @@ func TestDecompressResponseReadsBothDeflateFormats(t *testing.T) {
 		if got, err := decompressResponse(strings.NewReader(body), "deflate"); err == nil {
 			t.Errorf("%s body = %q without an error", name, got)
 		}
+	}
+}
+
+// setProxyEnv replaces the proxy settings of the machine for this test. The
+// lower-case names come first, because Windows treats both as one variable.
+func setProxyEnv(t *testing.T, httpsProxy, noProxy string) {
+	t.Helper()
+	for _, name := range []string{"http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("HTTPS_PROXY", httpsProxy)
+	t.Setenv("NO_PROXY", noProxy)
+}
+
+// loopbackOnly returns a copy of client that can only connect to this machine.
+func loopbackOnly(t *testing.T, client *http.Client) *http.Client {
+	t.Helper()
+	original, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport is %T, want *http.Transport", client.Transport)
+	}
+	transport := original.Clone()
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if !strings.HasPrefix(addr, "127.0.0.1:") {
+			return nil, fmt.Errorf("direct connection to %s", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport, Timeout: 5 * time.Second}
+}
+
+// newTunnelProxy returns a CONNECT proxy handler that sends every tunnel to
+// target and records the hosts that clients asked for.
+func newTunnelProxy(target string, hosts chan<- string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hosts <- r.Method + " " + r.Host
+		upstream, err := net.Dial("tcp", target)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		client, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if _, err := io.WriteString(client, "HTTP/1.1 200 OK\r\n\r\n"); err != nil {
+			return
+		}
+		go pipeConn(upstream, client)
+		go pipeConn(client, upstream)
+	})
+}
+
+// pipeConn copies until one side closes, then closes both. The end of a tunnel
+// is no test result, so its errors only end the copy.
+func pipeConn(dst, src net.Conn) {
+	defer func() {
+		if errors.Join(dst.Close(), src.Close()) != nil {
+			return
+		}
+	}()
+	if _, err := io.Copy(dst, src); err != nil {
+		return
+	}
+}
+
+func get(t *testing.T, client *http.Client, address string) (string, error) {
+	t.Helper()
+	resp, err := client.Get(address)
+	if err != nil {
+		return "", err
+	}
+	body, err := io.ReadAll(resp.Body)
+	return string(body), errors.Join(err, resp.Body.Close())
+}
+
+func TestClientsUseProxyFromEnvironment(t *testing.T) {
+	site := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := io.WriteString(w, "through the proxy"); err != nil {
+			t.Errorf("write: %v", err)
+		}
+	}))
+	defer site.Close()
+	site.Config.ErrorLog = stdlog.New(io.Discard, "", 0)
+	hosts := make(chan string, 4)
+	proxy := httptest.NewServer(newTunnelProxy(site.Listener.Addr().String(), hosts))
+	defer proxy.Close()
+	setProxyEnv(t, proxy.URL, "")
+
+	body, err := get(t, loopbackOnly(t, insecureClient), BaseURL+QueryPath)
+	if err != nil || body != "through the proxy" {
+		t.Fatalf("GİH request: body %q, error %v; want the answer through the proxy", body, err)
+	}
+	if host := <-hosts; host != "CONNECT www.guvenlinet.org.tr:443" {
+		t.Errorf("proxy got %q, want a tunnel to the GİH site", host)
+	}
+
+	// The proxy cannot read the API key, because Gemini keeps the certificate
+	// check inside the tunnel.
+	_, err = get(t, loopbackOnly(t, secureClient), "https://generativelanguage.googleapis.com/")
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); !ok {
+		t.Fatalf("Gemini request error = %v, want a certificate error", err)
+	}
+	if host := <-hosts; host != "CONNECT generativelanguage.googleapis.com:443" {
+		t.Errorf("proxy got %q, want a tunnel to Gemini", host)
+	}
+}
+
+// The client without a certificate check must not talk TLS to any other host,
+// and an https:// proxy is another host.
+func TestInsecureClientRefusesHTTPSProxy(t *testing.T) {
+	hosts := make(chan string, 1)
+	proxy := httptest.NewTLSServer(newTunnelProxy("127.0.0.1:0", hosts))
+	defer proxy.Close()
+	setProxyEnv(t, strings.Replace(proxy.URL, "https://", "https://user:secret@", 1), "")
+
+	_, err := get(t, loopbackOnly(t, insecureClient), BaseURL+QueryPath)
+	if err == nil || !strings.Contains(err.Error(), "https:// proxy") {
+		t.Errorf("error = %v, want a refused https:// proxy", err)
+	}
+	if err != nil && strings.Contains(err.Error(), "secret") {
+		t.Errorf("error holds the proxy password: %v", err)
+	}
+	if len(hosts) != 0 {
+		t.Errorf("proxy got %q, want no request", <-hosts)
+	}
+}
+
+func TestClientsHonorNoProxy(t *testing.T) {
+	setProxyEnv(t, "http://127.0.0.1:1", ".guvenlinet.org.tr")
+	_, err := get(t, loopbackOnly(t, insecureClient), BaseURL+QueryPath)
+	if err == nil || !strings.Contains(err.Error(), "direct connection to www.guvenlinet.org.tr:443") {
+		t.Fatalf("error = %v, want a direct connection", err)
 	}
 }
 
