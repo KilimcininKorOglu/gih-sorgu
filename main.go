@@ -593,6 +593,16 @@ func translateNetworkError(err error) string {
 	return err.Error()
 }
 
+// bodyReadError is a failure while an answer was read. It shows the Turkish text
+// and keeps the cause, so drainAndClose does not report the same error again.
+type bodyReadError struct {
+	stage string
+	cause error
+}
+
+func (e *bodyReadError) Error() string { return e.stage + ": " + translateNetworkError(e.cause) }
+func (e *bodyReadError) Unwrap() error { return e.cause }
+
 // calculateRetryDelay returns exponential backoff with jitter for retry attempts.
 func calculateRetryDelay(retry int) time.Duration {
 	backoff := RetryDelay * time.Duration(1<<uint(retry))
@@ -1935,7 +1945,7 @@ func getSession(ctx context.Context, cfg *Config) (session *SessionCache, err er
 
 	page, err := decompressResponse(resp.Body, resp.Header.Get("Content-Encoding"))
 	if err != nil {
-		return nil, fmt.Errorf("oturum başarısız: %w", err)
+		return nil, &bodyReadError{stage: "oturum başarısız", cause: err}
 	}
 	token := firstGroup(csrfTokenRegex, string(page))
 	if token == nil {
@@ -1982,7 +1992,7 @@ func getCaptcha(ctx context.Context, cfg *Config, existingSession *SessionCache)
 	// Read image data
 	imageData, err := io.ReadAll(io.LimitReader(resp.Body, MaxCaptchaSize))
 	if err != nil {
-		return nil, err
+		return nil, &bodyReadError{stage: "CAPTCHA indirme başarısız", cause: err}
 	}
 
 	if err := validateCaptchaImage(imageData); err != nil {
@@ -2262,7 +2272,7 @@ func sorgulaSite(ctx context.Context, domain, captchaCode string, session *Sessi
 	encoding := resp.Header.Get("Content-Encoding")
 	body, err := decompressResponse(resp.Body, encoding)
 	if err != nil {
-		return "", err
+		return "", &bodyReadError{stage: "sorgu başarısız", cause: err}
 	}
 
 	// Validate response format

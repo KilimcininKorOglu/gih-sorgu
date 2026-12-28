@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1114,7 +1115,8 @@ type fakeSite struct {
 	geminiHeader  http.Header
 	geminiBody    string
 	geminiReadErr error
-	closeErr      error // returned when a response body is closed
+	closeErr      error                         // returned when a response body is closed
+	dropBody      func(req *http.Request) error // error at the end of the body; nil sends it whole
 	queryHTML     func(domain string, call int) string
 	onQuery       func(ctx context.Context, domain string) error // runs before the answer
 
@@ -1146,6 +1148,11 @@ func (f *fakeSite) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := f.respond(req)
 	if err != nil {
 		return nil, err
+	}
+	if f.dropBody != nil {
+		if err := f.dropBody(req); err != nil {
+			resp.Body = io.NopCloser(&failingReader{r: resp.Body, err: err})
+		}
 	}
 	resp.Body = &fakeBody{Reader: resp.Body, closeErr: f.closeErr}
 	return resp, nil
@@ -1949,6 +1956,35 @@ func TestAttemptMessagesNameTheDomain(t *testing.T) {
 				if strings.ContainsAny(line, "❌⚠") && !strings.Contains(line, "example.com") {
 					t.Errorf("message = %q, want the domain in it", line)
 				}
+			}
+		})
+	}
+}
+
+func TestDroppedAnswerIsNetworkError(t *testing.T) {
+	for _, target := range []string{"GET " + QueryPath, "GET " + CaptchaPath, "POST " + QueryPath} {
+		t.Run(target, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			site.dropBody = func(req *http.Request) error {
+				if req.Method+" "+req.URL.Path != target {
+					return nil
+				}
+				return &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}
+			}
+			useFakeSite(t, site)
+			runner := &batchRunner{cfg: testConfig(), progress: &BatchProgress{}}
+			var failure *attemptFailure
+			captureOutput(t, func() { _, failure = runner.attempt(t.Context(), "example.com", 0) })
+			if failure == nil {
+				t.Fatal("attempt succeeded, want a failure")
+			}
+			if code := classifyError(failure.err); code != ErrorCodeNetworkError {
+				t.Errorf("error code = %s, want %s", code, ErrorCodeNetworkError)
+			}
+			text := failure.err.Error()
+			if !strings.Contains(text, "bağlantı sıfırlandı") || strings.Contains(text, "read") {
+				t.Errorf("error = %q, want only the Turkish text", text)
 			}
 		})
 	}
