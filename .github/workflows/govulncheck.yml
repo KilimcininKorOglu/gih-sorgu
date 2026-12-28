@@ -1,0 +1,47 @@
+name: Vulnerability Check
+
+# Looks for known vulnerabilities in the code paths that the program calls. It is
+# apart from the release workflow, because a new entry in the vulnerability
+# database must not block a release that fixes something else.
+#
+# GitHub turns the schedule of a public repository off after 60 days without
+# activity. Every push still runs the check.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Mondays, 05:23 UTC
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.2
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.2.1
+        with:
+          go-version-file: go.mod
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+      # Windows and macOS binaries link packages that the Linux one does not
+      - name: Check every released system
+        run: |
+          failed=0
+          for os in linux windows darwin; do
+            echo "== $os"
+            GOOS=$os govulncheck ./... || failed=1
+          done
+          exit $failed
