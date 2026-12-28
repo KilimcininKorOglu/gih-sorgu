@@ -659,6 +659,7 @@ type fakeSite struct {
 	geminiStatus  int
 	geminiHeader  http.Header
 	geminiBody    string
+	geminiReadErr error
 	queryHTML     func(domain string, call int) string
 
 	sessionCalls   int
@@ -708,7 +709,26 @@ func (f *fakeSite) gemini(req *http.Request) (*http.Response, error) {
 	f.geminiCalls++
 	f.geminiAPIKey = req.Header.Get("x-goog-api-key")
 	f.geminiPath = req.URL.Path
-	return fakeResponse(req, f.geminiStatus, f.geminiHeader, f.geminiBody), nil
+	resp := fakeResponse(req, f.geminiStatus, f.geminiHeader, f.geminiBody)
+	if f.geminiReadErr != nil {
+		resp.Body = io.NopCloser(&failingReader{r: strings.NewReader(f.geminiBody), err: f.geminiReadErr})
+	}
+	return resp, nil
+}
+
+// failingReader returns all data of r, then err in place of io.EOF, like a
+// connection that drops after the last byte.
+type failingReader struct {
+	r   io.Reader
+	err error
+}
+
+func (b *failingReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		return n, b.err
+	}
+	return n, err
 }
 
 func (f *fakeSite) query(req *http.Request) (*http.Response, error) {
@@ -1231,6 +1251,20 @@ func TestSolveCaptchaWithGeminiErrors(t *testing.T) {
 				tt.check(t, err)
 			}
 		})
+	}
+}
+
+func TestSolveCaptchaWithGeminiReportsBodyReadError(t *testing.T) {
+	isolate(t)
+	site := newFakeSite()
+	site.geminiReadErr = errors.New("connection reset by peer")
+	useFakeSite(t, site)
+	code, err := solveCaptchaWithGemini([]byte{0xFF, 0xD8}, testConfig())
+	if err == nil {
+		t.Fatalf("solveCaptchaWithGemini = %q, nil; want the body read error", code)
+	}
+	if got := classifyError(err); got != ErrorCodeAPIError {
+		t.Fatalf("classifyError(%q) = %s, want %s", err, got, ErrorCodeAPIError)
 	}
 }
 

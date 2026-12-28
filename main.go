@@ -1559,7 +1559,10 @@ func solveCaptchaWithGemini(imageBuffer []byte, cfg *Config) (string, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, MaxGeminiBodySize))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxGeminiBodySize))
+	if err != nil {
+		return "", fmt.Errorf("Gemini API isteği başarısız: %s", translateNetworkError(err)) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
+	}
 
 	if resp.StatusCode != 200 {
 		var geminiErr GeminiError
