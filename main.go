@@ -3178,6 +3178,7 @@ func (b *batchRunner) recordFailure(domain string, err error, queryDuration time
 	}
 
 	if !isGeminiError(err) {
+		b.geminiFailures = 0
 		return true
 	}
 	b.geminiFailures++

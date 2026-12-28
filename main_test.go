@@ -1676,6 +1676,25 @@ func TestRunStopsBatchAfterFiveGeminiFailures(t *testing.T) {
 	assertJSONErrors(t, stdout, append(codes, "BATCH_STOPPED")...)
 }
 
+func TestOnlyGeminiFailuresInARowStopTheBatch(t *testing.T) {
+	isolate(t)
+	geminiDown := &GeminiStageError{Inner: errors.New("HTTP 503")}
+	rejected := errors.New("CAPTCHA kodu hatalı")
+	runner := &batchRunner{cfg: testConfig(), progress: &BatchProgress{}}
+	goesOn := func(err error) (ok bool) {
+		captureOutput(t, func() { ok = runner.recordFailure("example.com", err, time.Second) })
+		return ok
+	}
+	for i, err := range []error{geminiDown, geminiDown, geminiDown, geminiDown, rejected, geminiDown, geminiDown, geminiDown, geminiDown} {
+		if !goesOn(err) {
+			t.Fatalf("the batch stopped at failure %d, but no 5 Gemini failures came in a row", i+1)
+		}
+	}
+	if goesOn(geminiDown) {
+		t.Error("the batch goes on after 5 Gemini failures in a row")
+	}
+}
+
 func TestSkippedInvalidDomainsAreReported(t *testing.T) {
 	tests := []struct {
 		name         string
