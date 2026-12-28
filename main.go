@@ -1745,77 +1745,48 @@ func parseHTML(html, domain string) *QueryResult {
 		Domain: domain,
 	}
 
-	// Check mixed status first (different family/child profiles in table)
 	profiles := profileImgRegex.FindAllStringSubmatch(html, -1)
-	if len(profiles) >= 2 {
-		if strings.Contains(profiles[0][1], "error.png") {
-			result.AileProfili = "engelli"
-		} else {
-			result.AileProfili = "erisim"
-		}
-
-		if strings.Contains(profiles[1][1], "error.png") {
-			result.CocukProfili = "engelli"
-		} else {
-			result.CocukProfili = "erisim"
-		}
-
-		result.EngelliMi = result.AileProfili == "engelli" || result.CocukProfili == "engelli"
-		result.Parsed = true
-
-		// Extract date and message based on status
-		if result.EngelliMi {
-			if matches := engelTarihiRegex.FindStringSubmatch(html); len(matches) > 1 {
-				result.EngelTarihi = &matches[1]
-			}
-			if matches := errorMesajRegex.FindStringSubmatch(html); len(matches) > 1 {
-				msg := strings.TrimSpace(matches[1])
-				result.Mesaj = &msg
-			}
-		} else {
-			if matches := successMesajRegex.FindStringSubmatch(html); len(matches) > 1 {
-				msg := strings.TrimSpace(matches[1])
-				result.Mesaj = &msg
-			}
-		}
+	switch {
+	case len(profiles) >= 2:
+		// The table can hold different family and child profiles
+		result.AileProfili = profileStatus(profiles[0][1])
+		result.CocukProfili = profileStatus(profiles[1][1])
+	case strings.Contains(html, "error.png"):
+		result.AileProfili, result.CocukProfili = "engelli", "engelli"
+	case strings.Contains(html, "success.png") || strings.Contains(html, "tbl_sorgu"):
+		result.AileProfili, result.CocukProfili = "erisim", "erisim"
+	default:
 		return result
 	}
 
-	// Fallback: Check for blocked status (error.png)
-	if strings.Contains(html, "error.png") {
-		result.EngelliMi = true
-		result.Parsed = true
-		result.AileProfili = "engelli"
-		result.CocukProfili = "engelli"
-
-		// Extract block date
-		if matches := engelTarihiRegex.FindStringSubmatch(html); len(matches) > 1 {
-			result.EngelTarihi = &matches[1]
-		}
-
-		// Extract error message
-		if matches := errorMesajRegex.FindStringSubmatch(html); len(matches) > 1 {
-			msg := strings.TrimSpace(matches[1])
-			result.Mesaj = &msg
-		}
-		return result
+	result.Parsed = true
+	result.EngelliMi = result.AileProfili == "engelli" || result.CocukProfili == "engelli"
+	if result.EngelliMi {
+		result.EngelTarihi = firstGroup(engelTarihiRegex, html)
+		result.Mesaj = firstGroup(errorMesajRegex, html)
+	} else {
+		result.Mesaj = firstGroup(successMesajRegex, html)
 	}
-
-	// Fallback: Check for accessible status (success.png or tbl_sorgu table)
-	if strings.Contains(html, "success.png") || strings.Contains(html, "tbl_sorgu") {
-		result.EngelliMi = false
-		result.Parsed = true
-		result.AileProfili = "erisim"
-		result.CocukProfili = "erisim"
-
-		// Extract success message
-		if matches := successMesajRegex.FindStringSubmatch(html); len(matches) > 1 {
-			msg := strings.TrimSpace(matches[1])
-			result.Mesaj = &msg
-		}
-	}
-
 	return result
+}
+
+// profileStatus maps a profile image path to its status value.
+func profileStatus(imgSrc string) string {
+	if strings.Contains(imgSrc, "error.png") {
+		return "engelli"
+	}
+	return "erisim"
+}
+
+// firstGroup returns the trimmed first capture group of re in s, or nil when
+// re does not match.
+func firstGroup(re *regexp.Regexp, s string) *string {
+	matches := re.FindStringSubmatch(s)
+	if len(matches) < 2 {
+		return nil
+	}
+	group := strings.TrimSpace(matches[1])
+	return &group
 }
 
 // ============================================================================
