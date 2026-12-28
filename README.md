@@ -45,16 +45,17 @@ build.bat build-all   # Windows
 
 #### Geliştirme Komutları
 
-| Komut               | Açıklama                          |
-|---------------------|-----------------------------------|
-| `make lint`         | `go fmt` + `go vet` çalıştırır    |
-| `make test`         | Tüm testleri çalıştırır           |
-| `make test-race`    | Testleri race detector ile koşar  |
-| `make test-cover`   | Test kapsamını ölçer              |
-| `make test-verbose` | Testleri ayrıntılı çıktıyla koşar |
-| `make bench`        | Benchmark'ları çalıştırır         |
-| `make run`          | Derleyip TUI'yi başlatır          |
-| `make clean`        | Build çıktılarını temizler        |
+| Komut               | Açıklama                                      |
+|---------------------|-----------------------------------------------|
+| `make lint`         | `go fmt`, `go vet` ve `make cyclo` çalıştırır |
+| `make cyclo`        | Karmaşıklığı 10'u aşan fonksiyonda hata verir |
+| `make test`         | Tüm testleri çalıştırır                       |
+| `make test-race`    | Testleri race detector ile koşar              |
+| `make test-cover`   | Test kapsamını ölçer                          |
+| `make test-verbose` | Testleri ayrıntılı çıktıyla koşar             |
+| `make bench`        | Benchmark'ları çalıştırır                     |
+| `make run`          | Derleyip TUI'yi başlatır                      |
+| `make clean`        | Build çıktılarını temizler                    |
 
 Windows'ta aynı hedefler `build.bat <hedef>` ile çalışır. `build.bat` argümansız çalıştırılırsa `build-all` hedefini çalıştırır.
 
