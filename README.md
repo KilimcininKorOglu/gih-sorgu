@@ -158,7 +158,7 @@ Her başarılı sorgudan sonra ilerleme bir checkpoint dosyasına yazılır:
 
 `--resume` eklendiğinde daha önce tamamlanan domainler atlanır ve kalanlardan devam edilir. Yanıtı okunamayan (`BİLİNMİYOR`) domainler tamamlanmış sayılmaz, bu yüzden yeniden sorgulanır. Checkpoint dosyası bozuksa program uyarır ve baştan başlar.
 
-Tek domain sorgusu checkpoint dosyası yazmaz. Checkpoint dosyası otomatik silinmez. `--resume` olmadan başlatılan yeni bir toplu sorgu dosyanın üzerine yazar.
+Tek domain sorgusu checkpoint dosyası yazmaz. Checkpoint dosyası otomatik silinmez. `--resume` olmadan başlatılan yeni bir toplu sorgu, ilk sonucu aldığında dosyanın üzerine yazar. Bundan önce kesilirse eski kayıt kalır.
 
 Gemini API art arda 5 kez başarısız olursa toplu sorgu güvenlik için durdurulur.
 
