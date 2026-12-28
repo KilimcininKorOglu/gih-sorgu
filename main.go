@@ -2172,11 +2172,12 @@ func newGeminiRequest(ctx context.Context, imageBuffer []byte, cfg *Config) (*ht
 // error carries the delay that the server asks for when it names one.
 func geminiStatusError(resp *http.Response, body []byte) error {
 	var geminiErr GeminiError
-	if err := json.Unmarshal(body, &geminiErr); err != nil || geminiErr.Error.Message == "" {
-		// A partly decoded body can still hold the message
-		if geminiErr.Error.Message == "" {
-			geminiErr.Error.Message = bodyPreview(body)
-		}
+	// A partly decoded body can still hold the message
+	if err := json.Unmarshal(body, &geminiErr); err != nil {
+		verbose(levelWarn, "Gemini hata yanıtı JSON değil: %s", err)
+	}
+	if geminiErr.Error.Message == "" {
+		geminiErr.Error.Message = bodyPreview(body)
 	}
 	detail := fmt.Sprintf("HTTP %d [%s]: %s", resp.StatusCode, geminiErr.Error.Status, geminiErr.Error.Message)
 	if geminiErr.hasReason("API_KEY_INVALID") {
