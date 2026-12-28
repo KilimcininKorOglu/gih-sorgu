@@ -207,6 +207,16 @@ type GeminiError struct {
 	} `json:"error"`
 }
 
+// GeminiStageError marks a failure of the CAPTCHA solving stage, whatever its
+// cause, so the exit code and the error code do not depend on the error text.
+type GeminiStageError struct{ Inner error }
+
+func (e *GeminiStageError) Error() string { return e.Inner.Error() }
+func (e *GeminiStageError) Unwrap() error { return e.Inner }
+
+// errGeminiAuth marks a Gemini error that another attempt cannot fix.
+var errGeminiAuth = errors.New("Gemini API yetkilendirme hatası") //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
+
 // RetryAfterError wraps an error with a server-indicated retry delay.
 type RetryAfterError struct {
 	Inner      error
@@ -515,13 +525,15 @@ func calculateRetryDelay(retry int) time.Duration {
 	return backoff + jitter
 }
 
-// isPermanentError checks if an error is non-retriable (auth failures, etc.).
+// isPermanentError reports whether another attempt cannot fix the error.
 func isPermanentError(err error) bool {
-	if err == nil {
-		return false
-	}
-	errStr := err.Error()
-	return strings.Contains(errStr, "yetkilendirme hatası") || strings.Contains(errStr, "authorization")
+	return errors.Is(err, errGeminiAuth)
+}
+
+// isGeminiError reports whether the CAPTCHA solving stage failed.
+func isGeminiError(err error) bool {
+	_, ok := errors.AsType[*GeminiStageError](err)
+	return ok
 }
 
 // geminiRetryDelay returns the wait after a failed Gemini call, preferring the
@@ -1626,10 +1638,22 @@ func validateCaptchaImage(imageData []byte) error {
 // GEMINI API
 // ============================================================================
 
-// solveCaptchaWithGemini sends CAPTCHA to Gemini API for solving
-func solveCaptchaWithGemini(ctx context.Context, imageBuffer []byte, cfg *Config) (code string, err error) {
+// solveCaptchaWithGemini sends CAPTCHA to Gemini API for solving. Every error it
+// returns is a GeminiStageError.
+func solveCaptchaWithGemini(ctx context.Context, imageBuffer []byte, cfg *Config) (string, error) {
 	logln("🤖 Gemini API ile CAPTCHA çözülüyor...")
 
+	code, err := requestCaptchaCode(ctx, imageBuffer, cfg)
+	if err != nil {
+		return "", &GeminiStageError{Inner: err}
+	}
+	log("✅ CAPTCHA çözüldü: %s\n", code)
+	return code, nil
+}
+
+// requestCaptchaCode sends the CAPTCHA image to Gemini and reads the code from
+// the answer.
+func requestCaptchaCode(ctx context.Context, imageBuffer []byte, cfg *Config) (code string, err error) {
 	req, err := newGeminiRequest(ctx, imageBuffer, cfg)
 	if err != nil {
 		return "", err
@@ -1653,13 +1677,7 @@ func solveCaptchaWithGemini(ctx context.Context, imageBuffer []byte, cfg *Config
 	if err != nil {
 		return "", err
 	}
-	code, err = cleanCaptchaCode(text)
-	if err != nil {
-		return "", err
-	}
-
-	log("✅ CAPTCHA çözüldü: %s\n", code)
-	return code, nil
+	return cleanCaptchaCode(text)
 }
 
 // newGeminiRequest builds the generateContent request for a CAPTCHA image.
@@ -1725,7 +1743,7 @@ func geminiStatusError(resp *http.Response, body []byte) error {
 		}
 		return inner
 	case 401, 403:
-		return fmt.Errorf("Gemini API yetkilendirme hatası: %s", detail) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
+		return fmt.Errorf("%w: %s", errGeminiAuth, detail)
 	default:
 		return fmt.Errorf("Gemini API hatası: %s", detail) //nolint:staticcheck // ST1005: starts with proper noun "Gemini"
 	}
@@ -1980,17 +1998,17 @@ func classifyError(err error) string {
 		return ""
 	}
 
-	errStr := err.Error()
-
 	// Gemini API auth failures (permanent, non-retryable)
 	if isPermanentError(err) {
 		return ErrorCodeAPIAuthError
 	}
 
 	// Other Gemini API failures
-	if strings.Contains(errStr, "Gemini API") {
+	if isGeminiError(err) {
 		return ErrorCodeAPIError
 	}
+
+	errStr := err.Error()
 
 	// CAPTCHA solved by Gemini but rejected by GIH
 	if strings.Contains(errStr, "CAPTCHA kodu hatalı") {
@@ -2550,7 +2568,7 @@ func (b *batchRunner) recordFailure(domain string, err error) bool {
 		fmt.Fprintf(os.Stderr, "❌ %s sorgulanırken hata: %s\n", domain, err)
 	}
 
-	if !strings.Contains(err.Error(), "Gemini API") {
+	if !isGeminiError(err) {
 		b.exitCode = ExitNetworkError
 		return true
 	}

@@ -451,21 +451,16 @@ func TestClassifyError(t *testing.T) {
 		want string
 	}{
 		{"nil", nil, ""},
-		{"gemini auth", errors.New("Gemini API yetkilendirme hatası: invalid key"), ErrorCodeAPIAuthError},
-		{"gemini quota", errors.New("Gemini API kota aşıldı: rate limit"), ErrorCodeAPIError},
-		{"gemini generic", errors.New("Gemini API hatası: HTTP 500 - broken"), ErrorCodeAPIError},
 		{"captcha rejected", errors.New("CAPTCHA kodu hatalı"), ErrorCodeCaptchaSolveError},
 		{"captcha download timeout", errors.New("CAPTCHA indirme başarısız: istek zaman aşımına uğradı, daha sonra tekrar deneyin"), ErrorCodeNetworkError},
 		{"query refused", errors.New("sorgu başarısız: sunucu bağlantıyı reddetti, daha sonra tekrar deneyin"), ErrorCodeNetworkError},
 		{"waf blocked", errors.New("CAPTCHA isteği WAF tarafından engellendi - cookie sorunu"), ErrorCodeNetworkError},
 		{"general", errors.New("something else"), ErrorCodeGeneralError},
-		{"english authorization", errors.New("Gemini API: authorization required"), ErrorCodeAPIAuthError},
 		{"session request", errors.New("oturum isteği başarısız: bağlantı sıfırlandı"), ErrorCodeNetworkError},
 		{"session status", errors.New("oturum başarısız: HTTP 500"), ErrorCodeNetworkError},
 		{"bare timeout", errors.New("istek zaman aşımına uğradı"), ErrorCodeNetworkError},
 		{"bare dns", errors.New("sunucuya ulaşılamıyor"), ErrorCodeNetworkError},
 		{"not png", errors.New("geçersiz CAPTCHA yanıtı: PNG değil"), ErrorCodeNetworkError},
-		{"gemini before network text", errors.New("Gemini API isteği başarısız: sunucuya ulaşılamıyor"), ErrorCodeAPIError},
 	}
 
 	for _, tt := range tests {
@@ -1406,6 +1401,44 @@ func TestSolveCaptchaWithGeminiErrors(t *testing.T) {
 			}
 			if tt.check != nil {
 				tt.check(t, err)
+			}
+		})
+	}
+}
+
+// Every failure of the Gemini stage is an API error for scripts.
+func TestGeminiFailuresAreAPIErrors(t *testing.T) {
+	tests := []struct {
+		name     string
+		status   int
+		body     func(t *testing.T) string
+		wantCode string
+	}{
+		{"unauthorized", 401, fixedBody(geminiAuthBody), ErrorCodeAPIAuthError},
+		{"forbidden", 403, fixedBody(`{}`), ErrorCodeAPIAuthError},
+		{"quota", 429, fixedBody(`{}`), ErrorCodeAPIError},
+		{"server error", 500, fixedBody(`{}`), ErrorCodeAPIError},
+		{"truncated answer", 200, geminiBody("AB", "MAX_TOKENS"), ErrorCodeAPIError},
+		{"safety block", 200, fixedBody(`{"promptFeedback":{"blockReason":"SAFETY"}}`), ErrorCodeAPIError},
+		{"invalid json", 200, fixedBody("not json"), ErrorCodeAPIError},
+		{"unusable code", 200, geminiBody("ab1", "STOP"), ErrorCodeAPIError},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolate(t)
+			site := newFakeSite()
+			site.geminiStatus, site.geminiBody = tt.status, tt.body(t)
+			useFakeSite(t, site)
+			_, err := solveCaptchaWithGemini(t.Context(), []byte(fakePNG), testConfig())
+			if got := classifyError(err); got != tt.wantCode {
+				t.Errorf("classifyError(%v) = %s, want %s", err, got, tt.wantCode)
+			}
+
+			runner := &batchRunner{}
+			captureOutput(t, func() { runner.recordFailure("example.com", err) })
+			if runner.exitCode != ExitAPIError || runner.geminiFailures != 1 {
+				t.Errorf("exit code = %d, Gemini failures = %d; want %d and 1", runner.exitCode, runner.geminiFailures, ExitAPIError)
 			}
 		})
 	}
