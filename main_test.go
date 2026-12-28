@@ -825,29 +825,52 @@ func follow(t *testing.T, client *http.Client, addresses ...string) (map[string]
 	return chain.headers, resp.Body.Close()
 }
 
-func TestRedirectsKeepSecretsOnTheirHost(t *testing.T) {
+func TestRedirectsKeepAPIKeyOnItsHost(t *testing.T) {
 	const start, same = "https://a.example.com/1", "https://a.example.com/2"
 	const other, otherAgain = "https://b.example.org/1", "https://b.example.org/2"
-	clients := map[string]struct {
-		client *http.Client
-		header string
-	}{
-		"Gemini API key": {secureClient, "x-goog-api-key"},
-		"GİH cookie":     {insecureClient, "Cookie"},
+	got, err := follow(t, secureClient, start, same, other, otherAgain)
+	if err != nil {
+		t.Fatalf("follow: %v", err)
 	}
-	for name, tt := range clients {
-		t.Run(name, func(t *testing.T) {
-			got, err := follow(t, tt.client, start, same, other, otherAgain)
-			if err != nil {
-				t.Fatalf("follow: %v", err)
+	if got[same].Get("x-goog-api-key") == "" {
+		t.Error("the API key is missing on the same host")
+	}
+	for _, address := range []string{other, otherAgain} {
+		if value := got[address].Get("x-goog-api-key"); value != "" {
+			t.Errorf("%s got the API key %q, want no secret on another host", address, value)
+		}
+	}
+}
+
+// The client without a certificate check cannot trust the address of a
+// redirect, so it must not reach any other service with it.
+func TestInsecureClientStaysOnTheSite(t *testing.T) {
+	const start = "https://www.guvenlinet.org.tr/sorgula"
+	tests := []struct {
+		target  string
+		allowed bool
+	}{
+		{"https://www.guvenlinet.org.tr/yeni", true},
+		{"https://www.guvenlinet.org.tr:443/yeni", true},
+		{"https://guvenlinet.org.tr/sorgula", true},
+		{"http://www.guvenlinet.org.tr/sorgula", false},
+		{"https://www.guvenlinet.org.tr:8443/sorgula", false},
+		{"http://127.0.0.1:8080/admin/reboot?x=1", false},
+		{"https://127.0.0.1/", false},
+		{"https://192.168.1.1/", false},
+		{"https://example.com/", false},
+		{"https://www.guvenlinet.org.tr.example.com/", false},
+		{"https://www.guvenlinet.org.tr@example.com/", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.target, func(t *testing.T) {
+			got, err := follow(t, insecureClient, start, tt.target)
+			headers, reached := got[tt.target]
+			if reached != tt.allowed || (err == nil) != tt.allowed {
+				t.Fatalf("request sent = %v, error = %v; want a request only for the site", reached, err)
 			}
-			if got[same].Get(tt.header) == "" {
-				t.Errorf("%s is missing on the same host", tt.header)
-			}
-			for _, address := range []string{other, otherAgain} {
-				if value := got[address].Get(tt.header); value != "" {
-					t.Errorf("%s got %s = %q, want no secret on another host", address, tt.header, value)
-				}
+			if tt.allowed && strings.Contains(tt.target, "/yeni") && headers.Get("Cookie") == "" {
+				t.Error("the session cookie is missing on the same host")
 			}
 		})
 	}
@@ -865,9 +888,10 @@ func TestRedirectToPlainHTTPDropsAPIKey(t *testing.T) {
 }
 
 func TestRedirectLoopEnds(t *testing.T) {
+	const address = "https://www.guvenlinet.org.tr/sorgula"
 	for name, client := range map[string]*http.Client{"secure": secureClient, "insecure": insecureClient} {
-		if _, err := follow(t, client, "https://a.example.com/1", "https://a.example.com/1"); err == nil {
-			t.Errorf("%s client followed an endless redirect without an error", name)
+		if _, err := follow(t, client, address, address); err == nil || !strings.Contains(err.Error(), "çok fazla yönlendirme") {
+			t.Errorf("%s client error = %v, want the end of an endless redirect", name, err)
 		}
 	}
 }

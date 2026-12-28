@@ -1225,17 +1225,24 @@ func init() {
 			if len(via) >= 5 {
 				return fmt.Errorf("çok fazla yönlendirme")
 			}
-			// Preserve cookies across redirects only for same host
-			if len(via) > 0 && req.URL.Host == via[len(via)-1].URL.Host {
-				for key, val := range via[len(via)-1].Header {
-					if key == "Cookie" {
-						req.Header[key] = val
-					}
-				}
+			// Without a certificate check anybody in the network path can write
+			// this redirect, also one to a local service
+			if !isSiteAddress(req.URL) {
+				return errors.New("GİH sitesi dışına yönlendirme reddedildi")
 			}
 			return nil
 		},
 	}
+}
+
+// isSiteAddress reports whether u belongs to the GİH site, the only one that
+// insecureClient may talk to.
+func isSiteAddress(u *url.URL) bool {
+	if u.Scheme != "https" || (u.Port() != "" && u.Port() != "443") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "www.guvenlinet.org.tr" || host == "guvenlinet.org.tr"
 }
 
 // ============================================================================
